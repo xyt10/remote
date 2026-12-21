@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 	"github.com/xyt10/remote/internal/client"
 	"github.com/xyt10/remote/internal/coord"
 	"github.com/xyt10/remote/internal/host"
+	"github.com/xyt10/remote/internal/key"
 	"github.com/xyt10/remote/internal/mesh"
 )
 
@@ -248,6 +250,7 @@ func runHost(ctx context.Context, args []string) error {
 		if err != nil {
 			log.Printf("host: admin page disabled: %v", err)
 		} else {
+			defer ln.Close()
 			log.Printf("host: 管理页 http://%s （配对 PIN 也会显示在这里）", ln.Addr())
 			go (&http.Server{Handler: h.AdminHandler(), ReadHeaderTimeout: 10 * time.Second}).Serve(ln)
 		}
@@ -290,37 +293,87 @@ func runClient(ctx context.Context, args []string) error {
 	return err
 }
 
+// runPeers lists the network. It only reads from the coordinator (it does
+// not join the network, so it cannot disturb a client or host running on
+// this machine) and, if a local client is running, adds its path to each
+// peer.
 func runPeers(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("peers", flag.ExitOnError)
-	var nf nodeFlags
-	nf.register(fs, "client", 0)
+	control := fs.String("control", os.Getenv("REMOTE_CONTROL"), "协调服务器地址（或 $REMOTE_CONTROL）")
+	authKey := fs.String("authkey", os.Getenv("REMOTE_AUTHKEY"), "加入网络用的密钥（或 $REMOTE_AUTHKEY）")
+	ui := fs.String("ui", "127.0.0.1:47989", "本机客户端的网页地址（在运行时显示连接路径）")
 	fs.Parse(args)
-	log.SetOutput(new(strings.Builder)) // quiet
-	node, err := nf.start(ctx, false)
+	if *control == "" || *authKey == "" {
+		return errors.New("需要 -control 和 -authkey（协调服务器启动时会打印）")
+	}
+	if !strings.Contains(*control, "://") {
+		*control = "http://" + *control
+	}
+	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(rctx, http.MethodGet, strings.TrimRight(*control, "/")+"/api/nodes", nil)
+	req.Header.Set("Authorization", "Bearer "+*authKey)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
 	}
-	defer node.Close()
-	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := node.WaitNetMap(wctx); err != nil {
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("coordinator: %s", resp.Status)
+	}
+	var nodes []coord.Node
+	if err := json.NewDecoder(resp.Body).Decode(&nodes); err != nil {
 		return err
 	}
-	self := node.Self()
+	paths := localPaths(ctx, *ui)
 	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintf(tw, "NAME\tIP\tOS\tROLE\tSTATUS\tENDPOINTS\n")
-	fmt.Fprintf(tw, "%s (本机)\t%s\t%s\t-\t在线\t\n", self.Name, self.IP, runtime.GOOS)
-	for _, p := range node.Peers() {
-		role, status := "client", "离线"
+	fmt.Fprintf(tw, "NAME\tIP\tOS\tROLE\tSTATUS\tPATH\tENDPOINTS\n")
+	for _, p := range nodes {
+		role, status, path := "client", "离线", "-"
 		if p.Host {
 			role = "host"
 		}
 		if p.Online {
 			status = "在线"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.IP, p.OS, role, status, strings.Join(p.Endpoints, " "))
+		if pi, ok := paths[p.Key]; ok {
+			path = pi
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.IP, p.OS, role, status, path, strings.Join(p.Endpoints, " "))
 	}
 	return tw.Flush()
+}
+
+// localPaths asks a client running on this machine how it reaches each peer.
+func localPaths(ctx context.Context, ui string) map[key.Public]string {
+	out := map[key.Public]string{}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+ui+"/api/peers", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return out
+	}
+	defer resp.Body.Close()
+	var data struct {
+		Self  coord.Node `json:"self"`
+		Peers []struct {
+			Key  key.Public    `json:"key"`
+			Path mesh.PathInfo `json:"path"`
+		} `json:"peers"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&data) != nil {
+		return out
+	}
+	out[data.Self.Key] = "本机"
+	for _, p := range data.Peers {
+		if p.Path.Direct {
+			out[p.Key] = fmt.Sprintf("直连 %s %v", p.Path.Endpoint, p.Path.Latency.Round(time.Millisecond))
+		} else {
+			out[p.Key] = "中继"
+		}
+	}
+	return out
 }
 
 func openBrowser(url string) {

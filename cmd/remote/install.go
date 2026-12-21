@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
+	"unicode/utf16"
 )
 
 // Autostart: `remote install host -control ... -authkey ...` makes the host
@@ -251,6 +253,60 @@ func autostartArgsPath(role string) string {
 	return filepath.Join(defaultStateDir(role), "autostart.json")
 }
 
+// taskXML defines the logon task. A plain `schtasks /Create /SC ONLOGON`
+// inherits Task Scheduler defaults that do not suit a server: it would not
+// start on battery, stop when unplugged, be killed after 72 hours and run at
+// below-normal priority.
+func taskXML(exe, role, runLevel string) string {
+	user := os.Getenv("USERNAME")
+	if d := os.Getenv("USERDOMAIN"); d != "" {
+		user = d + `\` + user
+	}
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Remote %[2]s</Description></RegistrationInfo>
+  <Triggers>
+    <LogonTrigger><Enabled>true</Enabled><UserId>%[3]s</UserId></LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author"><UserId>%[3]s</UserId><LogonType>InteractiveToken</LogonType><RunLevel>%[4]s</RunLevel></Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec><Command>%[1]s</Command><Arguments>autostart %[2]s</Arguments></Exec>
+  </Actions>
+</Task>
+`, xmlEscape(exe), role, xmlEscape(user), runLevel)
+}
+
+// utf16File encodes s as UTF-16LE with a byte order mark, the encoding
+// schtasks expects for /XML.
+func utf16File(s string) []byte {
+	u := utf16.Encode([]rune(s))
+	b := make([]byte, 2, 2+2*len(u))
+	b[0], b[1] = 0xFF, 0xFE
+	for _, c := range u {
+		b = append(b, byte(c), byte(c>>8))
+	}
+	return b
+}
+
 func installTask(role, exe string, args []string) error {
 	// The command line of a task is limited to 261 characters, so the
 	// arguments live in a file and the task runs `remote autostart <role>`.
@@ -262,11 +318,17 @@ func installTask(role, exe string, args []string) error {
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		return err
 	}
-	tr := fmt.Sprintf(`"%s" autostart %s`, exe, role)
-	base := []string{"/Create", "/F", "/TN", taskName(role), "/SC", "ONLOGON", "/TR", tr}
-	if err := run("schtasks", append(base, "/RL", "HIGHEST")...); err != nil {
+	xmlPath := filepath.Join(filepath.Dir(path), "task.xml")
+	defer os.Remove(xmlPath)
+	create := func(runLevel string) error {
+		if err := os.WriteFile(xmlPath, utf16File(taskXML(exe, role, runLevel)), 0o600); err != nil {
+			return err
+		}
+		return run("schtasks", "/Create", "/F", "/TN", taskName(role), "/XML", xmlPath)
+	}
+	if err := create("HighestAvailable"); err != nil {
 		fmt.Println("没有管理员权限，改为普通权限运行（这样无法操作以管理员身份运行的窗口；用管理员终端重新执行 install 可以解决）")
-		if err := run("schtasks", base...); err != nil {
+		if err := create("LeastPrivilege"); err != nil {
 			return fmt.Errorf("schtasks: %w", err)
 		}
 	}
@@ -296,8 +358,28 @@ func runAutostart(ctx context.Context, args []string) error {
 		os.Stdout, os.Stderr = f, f
 	}
 	hideConsole()
-	if role == "host" {
-		return runHost(ctx, saved)
+	// Keep going like a service: at logon the network is often not up yet,
+	// and Task Scheduler does not restart a program that exits with an error.
+	backoff := 5 * time.Second
+	for {
+		start := time.Now()
+		if role == "host" {
+			err = runHost(ctx, saved)
+		} else {
+			err = runClient(ctx, saved)
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		if time.Since(start) > 5*time.Minute {
+			backoff = 5 * time.Second
+		}
+		log.Printf("autostart: %s stopped (%v), restarting in %v", role, err, backoff)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, time.Minute)
 	}
-	return runClient(ctx, saved)
 }

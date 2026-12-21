@@ -48,7 +48,7 @@ func (h *Host) AdminHandler() http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		h.pairing.Unpair(k)
+		h.Unpair(k)
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	})
 	return mux

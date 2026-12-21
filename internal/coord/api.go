@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/xyt10/remote/internal/key"
@@ -35,6 +36,8 @@ type Node struct {
 	Host      bool       `json:"host"` // runs a streaming host
 	Online    bool       `json:"online"`
 	LastSeen  time.Time  `json:"last_seen"`
+
+	reqName string // name the node asked for (Name may carry a "-2" suffix)
 }
 
 // RegisterRequest is sent periodically by every node (it doubles as a
@@ -49,9 +52,11 @@ type RegisterRequest struct {
 	Sig       []byte     `json:"sig"`
 }
 
-// SignedBytes is the message covered by Sig.
+// SignedBytes is the message covered by Sig: every field, so a captured
+// request cannot be replayed with other endpoints or flags.
 func (r *RegisterRequest) SignedBytes() []byte {
-	return []byte("remote-register-v1\n" + r.Key.String() + "\n" + r.Name + "\n" + strconv.FormatInt(r.Time, 10))
+	return []byte("remote-register-v2\n" + r.Key.String() + "\n" + r.Name + "\n" + strconv.FormatInt(r.Time, 10) +
+		"\n" + r.OS + "\n" + strconv.FormatBool(r.Host) + "\n" + strings.Join(r.Endpoints, ","))
 }
 
 // RegisterResponse is returned by /api/register.

@@ -109,9 +109,9 @@ func (c *Client) handlePeers(w http.ResponseWriter, r *http.Request) {
 // wsOut serializes writes to the browser. Video frames are dropped (and a
 // keyframe requested) if the browser cannot keep up.
 type wsOut struct {
-	ws    *websocket.Conn
-	ch    chan any
-	drops func()
+	ws   *websocket.Conn
+	ch   chan any
+	done chan struct{}
 }
 
 func (o *wsOut) json(v any) {
@@ -131,15 +131,31 @@ func (o *wsOut) binary(b []byte) bool {
 	}
 }
 
+// run writes queued messages until ctx ends. Then it sends what is still
+// queued (typically the error that ended the session) and closes the
+// WebSocket, so the page notices and handleSession stops reading.
 func (o *wsOut) run(ctx context.Context) {
+	defer close(o.done)
+	defer o.ws.Close()
+	send := func(v any) bool {
+		o.ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		return websocket.Message.Send(o.ws, v) == nil
+	}
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			for {
+				select {
+				case v := <-o.ch:
+					if _, video := v.([]byte); !video && !send(v) {
+						return
+					}
+				default:
+					return
+				}
+			}
 		case v := <-o.ch:
-			o.ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if err := websocket.Message.Send(o.ws, v); err != nil {
-				o.ws.Close()
+			if !send(v) {
 				return
 			}
 		}
@@ -157,12 +173,14 @@ type browserMsg struct {
 func (c *Client) handleSession(ws *websocket.Conn) {
 	ws.PayloadType = websocket.BinaryFrame
 	ctx, cancel := context.WithCancel(ws.Request().Context())
-	defer cancel()
-	out := &wsOut{ws: ws, ch: make(chan any, 256)}
+	out := &wsOut{ws: ws, ch: make(chan any, 256), done: make(chan struct{})}
 	go out.run(ctx)
+	defer func() {
+		cancel()
+		<-out.done // let the last messages out before the socket closes
+	}()
 	fail := func(err error) {
 		out.json(map[string]any{"type": "error", "error": err.Error()})
-		time.Sleep(200 * time.Millisecond)
 	}
 
 	// First message: which host and what settings.
@@ -260,7 +278,8 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 	st := &sessionStats{}
 	var needKey sync.Mutex
 	waitingKey := true
-	var lastIDR time.Time
+	// The first frame is a keyframe; only ask again if it is overdue.
+	lastIDR := time.Now().Add(2 * time.Second)
 	requestKey := func() {
 		needKey.Lock()
 		waitingKey = true

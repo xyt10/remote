@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"math"
+	"runtime"
 	"sync"
 	"time"
 
@@ -14,6 +15,11 @@ import (
 
 	"github.com/xyt10/remote/internal/stream"
 )
+
+// nativeScreenshot tells whether the screenshot package can capture here.
+// On macOS it needs cgo, and release builds have none, so the JPEG codec
+// captures through ffmpeg there instead (startFFmpegJPEG).
+const nativeScreenshot = runtime.GOOS != "darwin"
 
 // jpegVideo is the dependency free fallback: it grabs the screen with
 // platform APIs (no ffmpeg needed) or draws a test pattern, and sends every

@@ -21,8 +21,10 @@ const (
 )
 
 // ShardSize is the payload carried per video datagram. It keeps every
-// datagram well below the 1232 byte QUIC packet size we use.
-const ShardSize = 1100
+// datagram well below the 1232 byte QUIC packet size we use, and it is a
+// multiple of 64: frames with more than 256 shards use the 16-bit Leopard
+// codec, which only accepts such shard sizes.
+const ShardSize = 1088
 
 // videoHeader: kind(1) flags(1) frame(4) index(2) data(2) parity(2) len(4) pts(8)
 const videoHeaderLen = 24

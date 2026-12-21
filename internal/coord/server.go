@@ -122,6 +122,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/register", s.handleRegister)
 	mux.HandleFunc("/api/netmap", s.handleNetMap)
+	mux.HandleFunc("/api/nodes", s.handleNodes)
 	mux.HandleFunc("/relay", s.handleRelay)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
 	return mux
@@ -174,9 +175,14 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		changed = true
 		s.Logf("coord: new node %s (%s)", name, req.Key.Short())
 	}
-	if n.Name != name {
-		n.Name = s.uniqueNameLocked(name, req.Key)
-		changed = true
+	// Compare with the name the node asked for: the name it got may have a
+	// "-2" suffix, and must not be recomputed on every heartbeat.
+	if n.reqName != name || n.Name == "" {
+		n.reqName = name
+		if u := s.uniqueNameLocked(name, req.Key); u != n.Name {
+			n.Name = u
+			changed = true
+		}
 	}
 	if !n.Online || n.OS != req.OS || n.Host != req.Host || strings.Join(n.Endpoints, ",") != strings.Join(eps, ",") {
 		changed = true
@@ -275,6 +281,23 @@ func (s *Server) handleNetMap(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// handleNodes lists every node, for `remote peers`. It is read only, so the
+// caller does not have to join the network to look at it.
+func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(r) {
+		http.Error(w, "bad auth key", http.StatusUnauthorized)
+		return
+	}
+	s.mu.Lock()
+	nodes := make([]Node, 0, len(s.nodes))
+	for _, n := range s.nodes {
+		nodes = append(nodes, *n)
+	}
+	s.mu.Unlock()
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
+	writeJSON(w, nodes)
 }
 
 // expireLoop marks nodes offline when their heartbeat stops.

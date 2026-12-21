@@ -39,7 +39,7 @@ remote coord -listen :7470
 
 **2. 被连的电脑**
 
-需要装 [ffmpeg](https://ffmpeg.org/download.html)（放进 PATH）。没有 ffmpeg 也能跑，只是只能用 JPEG 兼容模式。
+需要装 [ffmpeg](https://ffmpeg.org/download.html)（放进 PATH）。没有 ffmpeg 也能跑，只是只能用 JPEG 兼容模式（macOS 除外：Mac 主机一定要装 ffmpeg，`brew install ffmpeg`）。
 
 ```bash
 remote host -control http://<协调服务器IP>:7470 -authkey <key> -name home-pc
@@ -81,7 +81,7 @@ remote client -control http://<协调服务器IP>:7470 -authkey <key> -name lapt
 
 - **抓屏 + 编码**交给 ffmpeg 子进程：Linux 用 `x11grab`，Windows 用 DXGI 桌面复制（`ddagrab`），macOS 用 `avfoundation`；编码器 `-encoder auto` 时依次试 NVENC / QSV / AMF / VAAPI / VideoToolbox，都不行就用 libx264（`ultrafast` + `zerolatency`，无 B 帧）。
 - **零额外延迟的分帧**：让 ffmpeg 输出 FLV 而不是裸 H.264。FLV 每帧带长度，编码器吐出一帧就能立刻发出去；裸流要等下一帧开头才知道上一帧结束，会多一帧延迟。
-- **前向纠错**：每帧切成 1100 字节的分片，再加 Reed-Solomon 冗余分片（默认 20%，至少 2 片），用 QUIC 不可靠数据报发送。丢几个包也能当场恢复，不用重传。这和 Moonlight/Sunshine 的视频传输方式一样。
+- **前向纠错**：每帧切成 1088 字节的分片，再加 Reed-Solomon 冗余分片（默认 20%，至少 2 片），用 QUIC 不可靠数据报发送。丢几个包也能当场恢复，不用重传。这和 Moonlight/Sunshine 的视频传输方式一样。
 - **关键帧**：一帧实在恢复不了时，客户端不解码后面的残缺画面，而是要一个关键帧。ffmpeg 子进程没法被"命令"出关键帧，所以主机会重启编码器（有频率限制）；另外每 `-gop`（默认 4 秒）也有一个定期关键帧。
 - **声音**：抓系统正在播放的声音，编码成 Opus（10 ms 一包），从 Ogg 里拆出来单独发。Windows 用 WASAPI 回环，Linux 用 PulseAudio/PipeWire 的监视源，macOS 用回环声卡。
 - **键鼠手柄注入**：
@@ -89,7 +89,8 @@ remote client -control http://<协调服务器IP>:7470 -authkey <key> -name lapt
   - Windows：`SendInput` 发扫描码（游戏里也认），手柄通过 ViGEmBus 驱动模拟。
   - macOS：Quartz 事件（`CGEventPost`），会自己算双击次数、按住拖动，带上修饰键状态。
   - 连接断开时自动松开所有按着的键，避免卡键。
-- **没装 ffmpeg 时**：用纯 Go 抓屏 + JPEG，每帧都是独立图片，带宽大一些但什么都不用装。
+- **没装 ffmpeg 时**：用纯 Go 抓屏 + JPEG，每帧都是独立图片，带宽大一些但什么都不用装。macOS 上纯 Go 抓屏需要 cgo，发布版没有，所以 Mac 的 JPEG 模式也由 ffmpeg 抓屏、编码成 JPEG。
+- **网速跟不上时丢帧**：主机只缓冲两帧，发不出去就丢帧并要关键帧，而不是让画面排队、延迟越积越大。
 
 ### 客户端（Moonlight 的思路）
 
@@ -133,7 +134,7 @@ remote client -control http://<协调服务器IP>:7470 -authkey <key> -name lapt
 | `-connect` | 无 | 打开后直接连这台主机 |
 | `-open` | `true` | 自动打开浏览器 |
 
-**`remote peers`**：列出网络里的设备、在线状态、候选地址。
+**`remote peers -control ... -authkey ...`**：列出网络里的设备、在线状态、候选地址。它只向协调服务器查询，不加入网络，所以不会影响本机正在运行的客户端或主机；本机客户端在运行时，还会显示到每台设备走的是直连还是中继。
 
 调试用：`-force-relay`（不打洞，只走中继）、`-debug-loss 0.05`（随机丢 5% 收到的包，用来看 FEC 的效果）。
 
@@ -159,6 +160,7 @@ remote client -control http://<协调服务器IP>:7470 -authkey <key> -name lapt
 
 ### macOS 主机
 
+- **ffmpeg 必装**：抓屏（H.264 和 JPEG 模式都是）由 ffmpeg 的 `avfoundation` 完成：`brew install ffmpeg`。
 - **权限**：第一次运行后，到 系统设置 → 隐私与安全性，给 `remote`（或启动它的终端）打开 **屏幕录制** 和 **辅助功能**，然后重启主机。没有辅助功能权限时，系统会悄悄丢掉键鼠事件，主机日志里会有提示。
 - **声音**：macOS 没有抓系统声音的公开接口，需要装回环声卡，比如 [BlackHole](https://github.com/ExistentialAudio/BlackHole)。在"音频 MIDI 设置"里建一个"多输出设备"（扬声器 + BlackHole）并设为系统输出。主机会自动找到 BlackHole / Loopback / Soundflower 等设备。Sunshine 在 Mac 上也是这样要求的。
 - **手柄**：macOS 不允许普通程序创建虚拟手柄（需要苹果签发的 DriverKit 驱动），所以 Mac 主机不支持手柄。Sunshine 在 Mac 上也不支持。
@@ -179,7 +181,7 @@ remote uninstall host
 
 - **Linux**：图形会话里的 systemd 用户服务
 - **macOS**：LaunchAgent
-- **Windows**：登录时运行的计划任务，日志写在状态目录的 `remote.log`
+- **Windows**：登录时运行的计划任务，日志写在状态目录的 `remote.log`。任务用电池时也运行、不会被 72 小时限时停掉；程序出错退出（比如登录时还没联网）会自己隔几秒重试。后台运行时调用 ffmpeg 不会弹出控制台窗口。
 
 `remote install client ...` 也可以用，自启时默认不弹浏览器。
 
@@ -192,7 +194,9 @@ remote uninstall host
 
 - 设备之间的内容（画面、声音、键鼠）是端到端加密的，协调服务器和中继看不到。
 - 但网络图（谁的公钥是什么）是协调服务器下发的。**如果协调服务器用明文 HTTP 放在公网上，中间人可以偷看 auth key、伪造网络图。** 公网部署请用 `-tls-cert/-tls-key`（比如 Let's Encrypt 证书），客户端用 `https://` 地址。
-- 加入网络只是"能连"，**能不能看和控制，取决于主机上的配对**。PIN 每个只能试 3 次、2 分钟过期。已配对设备可以在主机管理页取消。
+- 加入网络只是"能连"，**能不能看和控制，取决于主机上的配对**。PIN 每个只能试 3 次、2 分钟过期；同一设备 30 秒内重复申请拿到的是同一个 PIN，每小时最多 5 个；所有设备加起来一小时输错 10 次就暂停配对一小时，累计输错 30 次就锁定配对，直到重启主机。
+- 已配对设备可以在主机管理页取消；取消后它正在进行的串流会立刻断开。
+- 设备注册时，名字、地址、系统和"是否主机"都在签名范围内，别人截到一次注册请求也改不了这些信息。
 - 主机的管理页和客户端网页只监听本机回环地址。
 
 ## 开发
@@ -203,7 +207,7 @@ go run ./cmd/remote coord ... # 本地跑
 ./scripts/build.sh            # 交叉编译到 dist/
 ```
 
-端到端测试（`internal/e2e`）在一个进程里起协调服务器、主机、客户端，通过客户端的网页接口完整走一遍：先输错 PIN、再输对、开始串流、收视频帧和声音包、发键鼠事件并在主机侧核对。分别覆盖了 JPEG、H.264 直连、H.264 纯中继、H.264 + 10% 丢包。
+端到端测试（`internal/e2e`）在一个进程里起协调服务器、主机、客户端，通过客户端的网页接口完整走一遍：先输错 PIN、再输对、开始串流、收视频帧和声音包、发键鼠事件并在主机侧核对。分别覆盖了 JPEG、H.264 直连、H.264 纯中继、H.264 + 10% 丢包。另有一个测试检查：取消配对会立刻断开正在进行的串流并通知网页，别的设备连上又断开不会松开正在操作的那台按住的键。
 
 代码结构：
 

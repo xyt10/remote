@@ -96,7 +96,9 @@ func hasFilter(ffmpeg, name string) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, _ := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-filters").Output()
+	cmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-filters")
+	hideWindow(cmd)
+	out, _ := cmd.Output()
 	found := false
 	for _, line := range strings.Split(string(out), "\n") {
 		f := strings.Fields(line)
@@ -112,11 +114,7 @@ func hasFilter(ffmpeg, name string) bool {
 func encoderArgs(enc string, p stream.VideoParams, gop int) (pre, post []string) {
 	kbps := strconv.Itoa(p.BitrateKbps) + "k"
 	buf := strconv.Itoa(max(p.BitrateKbps*2/max(p.FPS, 1), 50)) + "k" // ~2 frames of buffer
-	scale := ""
-	if p.Width > 0 && p.Height > 0 {
-		// Fit inside the requested size, never upscale, keep dimensions even.
-		scale = fmt.Sprintf("scale=w='min(%d,iw)':h='min(%d,ih)':force_original_aspect_ratio=decrease:flags=bilinear,scale=trunc(iw/2)*2:trunc(ih/2)*2,", p.Width, p.Height)
-	}
+	scale := scaleFilter(p)
 	vf := scale + "format=yuv420p"
 	switch enc {
 	case "h264_nvenc":
@@ -141,6 +139,15 @@ func encoderArgs(enc string, p stream.VideoParams, gop int) (pre, post []string)
 	return pre, post
 }
 
+// scaleFilter fits the picture inside the requested size: never upscale,
+// keep the dimensions even. Empty, or ending in a comma.
+func scaleFilter(p stream.VideoParams) string {
+	if p.Width <= 0 || p.Height <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("scale=w='min(%d,iw)':h='min(%d,ih)':force_original_aspect_ratio=decrease:flags=bilinear,scale=trunc(iw/2)*2:trunc(ih/2)*2,", p.Width, p.Height)
+}
+
 // DetectEncoder tries hardware encoders and returns the first that works.
 func DetectEncoder(ffmpeg string) string {
 	var cands []string
@@ -159,7 +166,9 @@ func DetectEncoder(ffmpeg string) string {
 		args = append(args, post...)
 		args = append(args, "-f", "null", "-")
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err := exec.CommandContext(ctx, ffmpeg, args...).Run()
+		cmd := exec.CommandContext(ctx, ffmpeg, args...)
+		hideWindow(cmd)
+		err := cmd.Run()
 		cancel()
 		if err == nil {
 			return enc
@@ -171,24 +180,50 @@ func DetectEncoder(ffmpeg string) string {
 type ffmpegVideo struct {
 	cfg    FFmpegConfig
 	params stream.VideoParams
+	mjpeg  bool // every frame a JPEG instead of H.264
 	out    chan *encodedFrame
 	ctx    context.Context
 	cancel context.CancelFunc
 
 	mu          sync.Mutex
 	cmd         *exec.Cmd
+	gotFrame    bool // the current ffmpeg process has produced a frame
 	lastKey     time.Time
 	lastRestart time.Time
 	restarting  bool
 	err         error
+
+	dropping bool // owned by pump: a frame was dropped, wait for a keyframe
 }
 
+// The frame queue is short on purpose: when the network cannot keep up,
+// frames are dropped (and a keyframe requested) instead of queueing up and
+// adding latency.
+const videoQueueLen = 2
+
 func startFFmpegVideo(cfg FFmpegConfig, p stream.VideoParams) (*ffmpegVideo, error) {
+	return newFFmpegVideo(cfg, p, false)
+}
+
+// startFFmpegJPEG captures with ffmpeg and encodes every frame as a JPEG.
+// It is the JPEG codec on platforms where we cannot grab the screen in pure
+// Go (macOS without cgo).
+func startFFmpegJPEG(cfg FFmpegConfig, p stream.VideoParams) (*ffmpegVideo, error) {
+	if p.FPS <= 0 || p.FPS > 60 {
+		p.FPS = 30
+	}
+	if p.Quality <= 0 || p.Quality > 100 {
+		p.Quality = 70
+	}
+	return newFFmpegVideo(cfg, p, true)
+}
+
+func newFFmpegVideo(cfg FFmpegConfig, p stream.VideoParams, mjpeg bool) (*ffmpegVideo, error) {
 	if _, err := captureArgs(cfg.Path, cfg.Capture, p.FPS); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	v := &ffmpegVideo{cfg: cfg, params: p, out: make(chan *encodedFrame, 8), ctx: ctx, cancel: cancel}
+	v := &ffmpegVideo{cfg: cfg, params: p, mjpeg: mjpeg, out: make(chan *encodedFrame, videoQueueLen), ctx: ctx, cancel: cancel}
 	go v.run()
 	return v, nil
 }
@@ -205,10 +240,19 @@ func (v *ffmpegVideo) Err() error {
 // too far away. An ffmpeg child process cannot be told to emit an IDR frame,
 // and restarting it is the fastest way to get one.
 func (v *ffmpegVideo) RequestKeyframe() {
+	if v.mjpeg {
+		return // every frame is a keyframe
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	now := time.Now()
-	if now.Sub(v.lastKey) < 500*time.Millisecond || now.Sub(v.lastRestart) < 2*time.Second || v.cmd == nil {
+	// While ffmpeg is still starting (hardware encoders and capture APIs can
+	// take seconds) its first frame is a keyframe anyway; killing it would
+	// only start the wait again.
+	if v.cmd == nil || !v.gotFrame {
+		return
+	}
+	if now.Sub(v.lastKey) < 500*time.Millisecond || now.Sub(v.lastRestart) < 2*time.Second {
 		return
 	}
 	if gop := v.cfg.GOP; gop > 0 && gop-now.Sub(v.lastKey) < time.Second {
@@ -222,6 +266,14 @@ func (v *ffmpegVideo) RequestKeyframe() {
 
 func (v *ffmpegVideo) args() []string {
 	in, _ := captureArgs(v.cfg.Path, v.cfg.Capture, v.params.FPS)
+	if v.mjpeg {
+		// ffmpeg's JPEG quality scale: 2 (best) .. 31 (worst).
+		q := 2 + (100-v.params.Quality)*29/99
+		args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-fflags", "nobuffer"}
+		args = append(args, in...)
+		return append(args, "-vf", scaleFilter(v.params)+"format=yuvj420p", "-c:v", "mjpeg", "-q:v", strconv.Itoa(q),
+			"-an", "-f", "mjpeg", "-flush_packets", "1", "pipe:1")
+	}
 	gop := int(v.cfg.GOP.Seconds() * float64(v.params.FPS))
 	if gop <= 0 {
 		gop = 100000
@@ -272,6 +324,7 @@ func (v *ffmpegVideo) run() {
 func (v *ffmpegVideo) runOnce() error {
 	args := v.args()
 	cmd := exec.CommandContext(v.ctx, v.cfg.Path, args...)
+	hideWindow(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &limitedWriter{w: &stderr, n: 4096}
 	stdout, err := cmd.StdoutPipe()
@@ -284,6 +337,7 @@ func (v *ffmpegVideo) runOnce() error {
 	}
 	v.mu.Lock()
 	v.cmd = cmd
+	v.gotFrame = false
 	v.mu.Unlock()
 	readErr := v.pump(stdout)
 	cmd.Process.Kill()
@@ -301,26 +355,74 @@ func (v *ffmpegVideo) runOnce() error {
 }
 
 func (v *ffmpegVideo) pump(r io.Reader) error {
-	fr, err := newFLVReader(r)
-	if err != nil {
-		return err
-	}
-	for {
-		f, err := fr.Next()
+	var next func() (*encodedFrame, error)
+	if v.mjpeg {
+		js := newJPEGSplitter(r)
+		next = func() (*encodedFrame, error) {
+			b, err := js.Next()
+			return &encodedFrame{key: true, data: b}, err
+		}
+	} else {
+		fr, err := newFLVReader(r)
 		if err != nil {
 			return err
 		}
-		if f.key {
-			v.mu.Lock()
-			v.lastKey = time.Now()
-			v.mu.Unlock()
+		next = func() (*encodedFrame, error) {
+			f, err := fr.Next()
+			if err != nil {
+				return nil, err
+			}
+			return &encodedFrame{key: f.key, data: f.data}, nil
 		}
-		select {
-		case v.out <- &encodedFrame{key: f.key, data: f.data}:
-		case <-v.ctx.Done():
+	}
+	for {
+		f, err := next()
+		if err != nil {
+			return err
+		}
+		v.mu.Lock()
+		v.gotFrame = true
+		if f.key {
+			v.lastKey = time.Now()
+		}
+		v.mu.Unlock()
+		if !v.emit(f) {
 			return nil
 		}
 	}
+}
+
+// emit hands a frame to the sender. It returns false once the source is
+// closed.
+func (v *ffmpegVideo) emit(f *encodedFrame) bool {
+	if v.dropping && !f.key {
+		// The decoder cannot use frames after a dropped one: skip them
+		// until the keyframe we asked for arrives.
+		v.RequestKeyframe()
+		return true
+	}
+	if f.key && !v.mjpeg {
+		// A keyframe ends a drop; wait for room rather than lose it.
+		select {
+		case v.out <- f:
+			v.dropping = false
+			return true
+		case <-v.ctx.Done():
+			return false
+		}
+	}
+	select {
+	case v.out <- f:
+	case <-v.ctx.Done():
+		return false
+	default:
+		// The network is slower than the encoder: drop instead of queueing.
+		if !v.mjpeg {
+			v.dropping = true
+			v.RequestKeyframe()
+		}
+	}
+	return true
 }
 
 // ---- audio ----
@@ -405,6 +507,7 @@ func (a *ffmpegAudio) runOnce(ctx context.Context, path string, in *audioInput) 
 		"-application", "lowdelay", "-frame_duration", "10",
 		"-f", "ogg", "-page_duration", "10000", "-flush_packets", "1", "pipe:1")
 	cmd := exec.CommandContext(ctx, path, args...)
+	hideWindow(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &limitedWriter{w: &stderr, n: 4096}
 	cmd.Stdin = stdin

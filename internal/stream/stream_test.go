@@ -67,3 +67,29 @@ func TestInputParse(t *testing.T) {
 		t.Fatal(e, err)
 	}
 }
+
+// Frames with more than 256 shards use the 16-bit Leopard codec, which has
+// its own shard size rules.
+func TestLargeFrames(t *testing.T) {
+	p := &Packetizer{FECPercent: 20}
+	var r Reassembler
+	now := time.Now()
+	rng := rand.New(rand.NewSource(2))
+	for id, size := range []int{200_000, 240_000, 400_000, 1_500_000} {
+		data := make([]byte, size)
+		rng.Read(data)
+		pkts, err := p.Packetize(&Frame{ID: uint32(id), Data: data, Flags: FlagKeyframe})
+		if err != nil {
+			t.Fatalf("%d bytes: %v", size, err)
+		}
+		var got []*Frame
+		for i, pkt := range pkts {
+			if i%7 != 3 { // lose about 14%
+				got = append(got, r.Add(pkt, now).Frames...)
+			}
+		}
+		if len(got) != 1 || !bytes.Equal(got[0].Data, data) {
+			t.Fatalf("%d bytes: frame not recovered (%d frames)", size, len(got))
+		}
+	}
+}

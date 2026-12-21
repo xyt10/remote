@@ -45,9 +45,11 @@ type Host struct {
 	input   Injector
 	hasFF   bool
 
-	mu     sync.Mutex
-	active *session
-	status atomic.Value // string
+	mu         sync.Mutex
+	active     *session
+	conns      map[*quic.Conn]key.Public
+	inputOwner *quic.Conn   // connection whose input was injected last
+	status     atomic.Value // string
 }
 
 // New creates a host on a running mesh node.
@@ -72,7 +74,7 @@ func New(node *mesh.Node, cfg Config) (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Host{cfg: cfg, node: node, pairing: p}
+	h := &Host{cfg: cfg, node: node, pairing: p, conns: map[*quic.Conn]key.Public{}}
 	if cfg.FFmpeg.Path == "" {
 		cfg.FFmpeg.Path = "ffmpeg"
 	}
@@ -105,6 +107,27 @@ func (h *Host) PendingPINs() []PendingPIN { return h.pairing.Pending() }
 
 // Pairing returns the pairing store.
 func (h *Host) Pairing() *Pairing { return h.pairing }
+
+// Unpair revokes a client and drops its connections, which ends a stream it
+// is watching right now.
+func (h *Host) Unpair(k key.Public) error {
+	err := h.pairing.Unpair(k)
+	h.mu.Lock()
+	var drop []*quic.Conn
+	for c, pk := range h.conns {
+		if pk == k {
+			drop = append(drop, c)
+		}
+	}
+	h.mu.Unlock()
+	for _, c := range drop {
+		c.CloseWithError(1, "unpaired")
+	}
+	if len(drop) > 0 {
+		h.cfg.Logf("host: unpaired %s, closed %d connection(s)", k.Short(), len(drop))
+	}
+	return err
+}
 
 // Status describes what the host is doing.
 func (h *Host) Status() string { return h.status.Load().(string) }
@@ -158,6 +181,14 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 	}
 	info, _ := h.node.Peer(peer)
 	name := info.Name
+	h.mu.Lock()
+	h.conns[c] = peer
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.conns, c)
+		h.mu.Unlock()
+	}()
 	actx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	s, err := c.AcceptStream(actx)
 	cancel()
@@ -181,6 +212,7 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 	go h.serveInput(ctx, c, peer)
 
 	var sess *session
+	var pairErr error // why the last PIN request was refused
 	defer func() {
 		if sess != nil {
 			h.stopSession(sess)
@@ -194,12 +226,22 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 		}
 		switch m.Type {
 		case stream.MsgPairStart:
-			h.pairing.Start(peer, name)
+			if _, pairErr = h.pairing.Start(peer, name); pairErr != nil {
+				h.cfg.Logf("host: pairing request from %s refused: %v", name, pairErr)
+			}
 		case stream.MsgPairPin:
-			err := h.pairing.Finish(peer, h.node.Key(), m.Proof)
+			// The client reads one reply per PIN, so a refused PIN request
+			// is reported here.
+			err := pairErr
+			if err == nil {
+				err = h.pairing.Finish(peer, h.node.Key(), m.Proof)
+			}
 			res := &stream.Msg{Type: stream.MsgPairResult, OK: err == nil}
 			if err != nil {
 				res.Error = err.Error()
+				if pairErr == nil {
+					h.cfg.Logf("host: wrong PIN from %s", name)
+				}
 			} else {
 				h.cfg.Logf("host: paired with %s", name)
 			}
@@ -233,7 +275,19 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 }
 
 func (h *Host) serveInput(ctx context.Context, c *quic.Conn, peer key.Public) {
-	defer h.input.ReleaseAll()
+	// Lift held keys and unplug pads only if this connection was the one
+	// controlling the machine; another client may be playing right now.
+	defer func() {
+		h.mu.Lock()
+		owner := h.inputOwner == c
+		if owner {
+			h.inputOwner = nil
+		}
+		h.mu.Unlock()
+		if owner {
+			h.input.ReleaseAll()
+		}
+	}()
 	for {
 		rs, err := c.AcceptUniStream(ctx)
 		if err != nil {
@@ -248,6 +302,9 @@ func (h *Host) serveInput(ctx context.Context, c *quic.Conn, peer key.Public) {
 				break
 			}
 			if h.pairing.IsPaired(peer) {
+				h.mu.Lock()
+				h.inputOwner = c
+				h.mu.Unlock()
 				h.input.Inject(e)
 			}
 		}
@@ -282,7 +339,14 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 		}
 		video, err = startFFmpegVideo(h.cfg.FFmpeg, p)
 	case "jpeg":
-		video = startJPEGVideo(p, h.cfg.FFmpeg.Capture == "test", h.cfg.Logf)
+		switch test := h.cfg.FFmpeg.Capture == "test"; {
+		case test || nativeScreenshot:
+			video = startJPEGVideo(p, test, h.cfg.Logf)
+		case h.hasFF:
+			video, err = startFFmpegJPEG(h.cfg.FFmpeg, p)
+		default:
+			return nil, errors.New("screen capture on this host needs ffmpeg (macOS: brew install ffmpeg)")
+		}
 	default:
 		return nil, fmt.Errorf("unsupported codec %q", p.Codec)
 	}
@@ -326,7 +390,12 @@ func (h *Host) stopSession(s *session) {
 	if s.audio != nil {
 		s.audio.Close()
 	}
-	<-s.done
+	// sendVideo can be stuck in SendDatagram on a stalled connection until
+	// QUIC gives up on it; do not hold up the next session for that.
+	select {
+	case <-s.done:
+	case <-time.After(time.Second):
+	}
 	h.mu.Lock()
 	if h.active == s {
 		h.active = nil
@@ -364,6 +433,9 @@ func (h *Host) sendVideo(ctx context.Context, s *session) {
 			continue
 		}
 		for _, pkt := range pkts {
+			if ctx.Err() != nil {
+				return
+			}
 			if err := s.conn.SendDatagram(pkt); err != nil {
 				if ctx.Err() == nil && s.conn.Context().Err() == nil {
 					h.cfg.Logf("host: send: %v", err)
