@@ -21,6 +21,33 @@ import (
 type encodedFrame struct {
 	key  bool
 	data []byte
+	at   time.Time // when the encoder delivered it
+}
+
+// maxFrameDelay is how long a delta frame may wait for the network. Short
+// stalls (Wi-Fi hiccups, a big keyframe ahead in the queue) are absorbed;
+// frames that waited longer are dropped, and a keyframe requested, so the
+// delay does not stay in the stream.
+const maxFrameDelay = 150 * time.Millisecond
+
+// frameGate decides, at send time, which frames are still worth sending.
+type frameGate struct{ skipping bool }
+
+// pass reports whether to send f, and whether a keyframe is needed because
+// the decoder lost its reference.
+func (g *frameGate) pass(f *encodedFrame, now time.Time) (send, wantKey bool) {
+	if f.key {
+		g.skipping = false
+		return true, false
+	}
+	if g.skipping {
+		return false, true
+	}
+	if !f.at.IsZero() && now.Sub(f.at) > maxFrameDelay {
+		g.skipping = true
+		return false, true
+	}
+	return true, false
 }
 
 // VideoSource produces encoded video frames.
@@ -196,10 +223,14 @@ type ffmpegVideo struct {
 	dropping bool // owned by pump: a frame was dropped, wait for a keyframe
 }
 
-// The frame queue is short on purpose: when the network cannot keep up,
-// frames are dropped (and a keyframe requested) instead of queueing up and
-// adding latency.
-const videoQueueLen = 2
+// The frame queue absorbs short network stalls (about 130 ms at 60 fps);
+// frames that wait too long are dropped by frameGate in the sender, and
+// when even the queue is full the source drops them itself. Every frame of
+// the JPEG mode stands alone, so it keeps only the newest two.
+const (
+	videoQueueLen = 8
+	jpegQueueLen  = 2
+)
 
 func startFFmpegVideo(cfg FFmpegConfig, p stream.VideoParams) (*ffmpegVideo, error) {
 	return newFFmpegVideo(cfg, p, false)
@@ -223,7 +254,11 @@ func newFFmpegVideo(cfg FFmpegConfig, p stream.VideoParams, mjpeg bool) (*ffmpeg
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	v := &ffmpegVideo{cfg: cfg, params: p, mjpeg: mjpeg, out: make(chan *encodedFrame, videoQueueLen), ctx: ctx, cancel: cancel}
+	qlen := videoQueueLen
+	if mjpeg {
+		qlen = jpegQueueLen
+	}
+	v := &ffmpegVideo{cfg: cfg, params: p, mjpeg: mjpeg, out: make(chan *encodedFrame, qlen), ctx: ctx, cancel: cancel}
 	go v.run()
 	return v, nil
 }
@@ -380,6 +415,7 @@ func (v *ffmpegVideo) pump(r io.Reader) error {
 		if err != nil {
 			return err
 		}
+		f.at = time.Now()
 		v.mu.Lock()
 		v.gotFrame = true
 		if f.key {
@@ -416,7 +452,8 @@ func (v *ffmpegVideo) emit(f *encodedFrame) bool {
 	case <-v.ctx.Done():
 		return false
 	default:
-		// The network is slower than the encoder: drop instead of queueing.
+		// The network has been stalled for the whole queue: drop rather
+		// than block ffmpeg.
 		if !v.mjpeg {
 			v.dropping = true
 			v.RequestKeyframe()

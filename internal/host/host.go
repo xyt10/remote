@@ -407,6 +407,7 @@ func (h *Host) stopSession(s *session) {
 func (h *Host) sendVideo(ctx context.Context, s *session) {
 	defer close(s.done)
 	pk := &stream.Packetizer{FECPercent: h.cfg.FECPercent}
+	var gate frameGate
 	var id uint32
 	for {
 		var f *encodedFrame
@@ -421,6 +422,12 @@ func (h *Host) sendVideo(ctx context.Context, s *session) {
 				s.ctrl.send(&stream.Msg{Type: stream.MsgError, Error: err.Error()})
 			}
 			return
+		}
+		if send, wantKey := gate.pass(f, time.Now()); !send {
+			if wantKey {
+				s.video.RequestKeyframe()
+			}
+			continue
 		}
 		fr := &stream.Frame{ID: id, PTS: time.Now().UnixMicro(), Data: f.data}
 		if f.key {

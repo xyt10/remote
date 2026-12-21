@@ -170,6 +170,30 @@ func TestKeyframeRequestWhileStarting(t *testing.T) {
 	}
 }
 
+// Short stalls pass; frames that waited too long are dropped until the
+// next keyframe.
+func TestFrameGate(t *testing.T) {
+	var g frameGate
+	now := time.Now()
+	fresh := &encodedFrame{at: now.Add(-50 * time.Millisecond)}
+	stale := &encodedFrame{at: now.Add(-maxFrameDelay - time.Millisecond)}
+	if send, _ := g.pass(fresh, now); !send {
+		t.Fatal("frame delayed by a short stall was dropped")
+	}
+	if send, want := g.pass(stale, now); send || !want {
+		t.Fatal("stale frame sent")
+	}
+	if send, want := g.pass(fresh, now); send || !want {
+		t.Fatal("delta frame sent after a drop")
+	}
+	if send, _ := g.pass(&encodedFrame{key: true, at: stale.at}, now); !send {
+		t.Fatal("keyframe dropped")
+	}
+	if send, _ := g.pass(fresh, now); !send {
+		t.Fatal("keyframe did not end the drop")
+	}
+}
+
 // When the sender falls behind, frames are dropped until a keyframe instead
 // of queueing up.
 func TestVideoDropsWhenBehind(t *testing.T) {
@@ -177,14 +201,15 @@ func TestVideoDropsWhenBehind(t *testing.T) {
 	v.ctx, v.cancel = contextWithCancel()
 	defer v.cancel()
 	v.emit(&encodedFrame{key: true})
-	for i := 0; i < 10; i++ {
+	for i := 0; i < videoQueueLen+3; i++ {
 		v.emit(&encodedFrame{})
 	}
 	if len(v.out) != videoQueueLen || !v.dropping {
 		t.Fatalf("queue %d dropping %v", len(v.out), v.dropping)
 	}
-	<-v.out
-	<-v.out
+	for len(v.out) > 0 {
+		<-v.out
+	}
 	v.emit(&encodedFrame{}) // still waiting for a keyframe: dropped
 	if len(v.out) != 0 {
 		t.Fatal("delta frame sent while waiting for a keyframe")

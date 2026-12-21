@@ -76,7 +76,7 @@ func startJPEGVideo(p stream.VideoParams, test bool, logf func(string, ...any)) 
 				continue
 			}
 			select {
-			case v.out <- &encodedFrame{key: true, data: append([]byte(nil), buf.Bytes()...)}:
+			case v.out <- &encodedFrame{key: true, data: append([]byte(nil), buf.Bytes()...), at: time.Now()}:
 			default: // sender is behind, skip this frame
 			}
 		}
