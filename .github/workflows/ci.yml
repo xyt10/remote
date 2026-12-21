@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # The race detector needs cgo; release builds do not use it.
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # ffmpeg lets the end-to-end tests cover H.264 and audio too.
+      - name: Install ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+      - name: Install ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
+
+      - name: go vet
+        run: go vet ./...
+      - name: go test -race
+        run: go test -race -count=1 -timeout 20m ./...
+      - name: Build and run
+        shell: bash
+        run: |
+          go build -o remote-bin ./cmd/remote
+          ./remote-bin version
+
+  cross:
+    name: cross-compile and release builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: go vet for every target
+        run: |
+          for t in linux/amd64 linux/arm64 windows/amd64 windows/386 windows/arm64 darwin/amd64 darwin/arm64 freebsd/amd64; do
+            echo "== $t"
+            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go vet ./...
+          done
+      - name: Plain builds
+        run: BUNDLE=0 scripts/build.sh
+      - uses: actions/cache@v4
+        with:
+          path: .cache/deps
+          key: deps-${{ hashFiles('scripts/deps.sh') }}
+      - name: Release builds with bundled ffmpeg and drivers
+        run: rm -rf dist && scripts/build.sh
+      - name: Bundled tests (linux/amd64)
+        run: |
+          scripts/deps.sh linux amd64 internal/bundle/assets
+          go test -tags bundle -count=1 ./internal/bundle ./cmd/remote
+          rm -rf internal/bundle/assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-binaries
+          path: dist/
+          retention-days: 14

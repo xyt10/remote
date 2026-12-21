@@ -133,6 +133,8 @@ func setupWithCoord(t *testing.T, ctx context.Context, forceRelay bool, loss flo
 		Audio:    "test",
 		Injector: inj,
 		Logf:     logf(t),
+		// Leave the machine's real clipboard alone (CI runners have one).
+		NoClipboard: true,
 	}
 	for _, o := range opts {
 		o(&cfg)
@@ -450,7 +452,7 @@ func TestClipboardSync(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cb := &fakeClipboard{seq: 1, text: "from host\r\nline 2"}
-	h, _, base, _ := setupWithCoord(t, ctx, false, 0, func(c *host.Config) { c.Clipboard = cb })
+	h, _, base, _ := setupWithCoord(t, ctx, false, 0, func(c *host.Config) { c.Clipboard, c.NoClipboard = cb, false })
 	ws, send := dialSession(t, base, "jpeg")
 	hello, seen := pairAndStream(t, h, ws, send)
 	if fs, _ := hello["features"].([]any); !slices.Contains(fs, any("clipboard")) {
