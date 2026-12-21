@@ -1,0 +1,69 @@
+package stream
+
+import (
+	"bytes"
+	"math/rand"
+	"testing"
+	"time"
+)
+
+func TestFECRecoversLoss(t *testing.T) {
+	p := &Packetizer{FECPercent: 25}
+	var r Reassembler
+	now := time.Now()
+	rng := rand.New(rand.NewSource(1))
+	for id := uint32(0); id < 20; id++ {
+		data := make([]byte, 5000+rng.Intn(40000))
+		rng.Read(data)
+		pkts, err := p.Packetize(&Frame{ID: id, Data: data, Flags: FlagKeyframe})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Drop up to `parity` shards (spread out).
+		data0 := (len(data) + ShardSize - 1) / ShardSize
+		parity := len(pkts) - data0
+		drop := map[int]bool{}
+		for len(drop) < parity {
+			drop[rng.Intn(len(pkts))] = true
+		}
+		var got []*Frame
+		for i, pkt := range pkts {
+			if !drop[i] {
+				got = append(got, r.Add(pkt, now).Frames...)
+			}
+		}
+		if len(got) != 1 || !bytes.Equal(got[0].Data, data) || got[0].ID != id {
+			t.Fatalf("frame %d not recovered (%d frames)", id, len(got))
+		}
+	}
+	if s := r.Stats(); s.Recovered == 0 || s.Lost != 0 {
+		t.Fatalf("stats %+v", s)
+	}
+}
+
+func TestLostFrameSkipped(t *testing.T) {
+	p := &Packetizer{}
+	var r Reassembler
+	now := time.Now()
+	f0, _ := p.Packetize(&Frame{ID: 0, Data: make([]byte, 3000)})
+	f1, _ := p.Packetize(&Frame{ID: 1, Data: make([]byte, 3000)})
+	f2, _ := p.Packetize(&Frame{ID: 2, Data: make([]byte, 3000)})
+	for _, pkt := range f0 {
+		r.Add(pkt, now)
+	}
+	r.Add(f1[0], now) // frame 1 incomplete
+	var res Result
+	for _, pkt := range f2 {
+		res = r.Add(pkt, now)
+	}
+	if res.Lost != 1 || len(res.Frames) != 1 || res.Frames[0].ID != 2 {
+		t.Fatalf("res %+v", res)
+	}
+}
+
+func TestInputParse(t *testing.T) {
+	e, err := ParseInput([]byte{InputMouseRel, 0xff, 0xfe, 0x00, 0x05})
+	if err != nil || e.X != -2 || e.Y != 5 {
+		t.Fatal(e, err)
+	}
+}
