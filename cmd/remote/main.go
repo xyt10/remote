@@ -182,10 +182,10 @@ func portOf(listen string) string {
 type hostOpts struct {
 	nf                                     nodeFlags
 	ffmpeg, capture, encoder, audio, admin string
-	pointer                                string
+	pointer, filesDir                      string
 	gop                                    time.Duration
 	fec                                    int
-	noInput                                bool
+	noInput, noClipboard, noFiles          bool
 }
 
 func hostFlagSet(o *hostOpts) *flag.FlagSet {
@@ -199,6 +199,9 @@ func hostFlagSet(o *hostOpts) *flag.FlagSet {
 	fs.IntVar(&o.fec, "fec", 20, "前向纠错冗余百分比")
 	fs.StringVar(&o.admin, "admin", "127.0.0.1:47990", "本地管理页地址（显示配对 PIN），空 = 关闭")
 	fs.BoolVar(&o.noInput, "no-input", false, "只看不控：不注入键鼠")
+	fs.BoolVar(&o.noClipboard, "no-clipboard", false, "关闭剪贴板同步")
+	fs.BoolVar(&o.noFiles, "no-files", false, "关闭文件传输（浏览/下载主机文件、上传文件到主机）")
+	fs.StringVar(&o.filesDir, "files-dir", "", "上传的文件存到哪里（默认：用户的“下载”文件夹）")
 	fs.StringVar(&o.pointer, "pointer-region", "screen", "Windows：绝对鼠标坐标对应 screen（主屏幕，默认抓的就是它）或 desktop（自定义抓整个虚拟桌面时）")
 	return fs
 }
@@ -246,6 +249,9 @@ func runHost(ctx context.Context, args []string) error {
 		Audio:         o.audio,
 		FECPercent:    o.fec,
 		NoInput:       o.noInput,
+		NoClipboard:   o.noClipboard,
+		NoFiles:       o.noFiles,
+		FilesDir:      o.filesDir,
 		PointerRegion: o.pointer,
 		Logf:          log.Printf,
 	})

@@ -29,10 +29,12 @@ function save(k, v) { settings[k] = v; localStorage.setItem('remote.settings', J
 
 // ---------- host list ----------
 let peersTimer;
+let apiToken = ''; // guards the file endpoints, readable only by this page
 async function refreshPeers() {
   try {
     const r = await fetch('/api/peers');
     const data = await r.json();
+    apiToken = data.token || apiToken;
     const s = data.self;
     $('#self').innerHTML = s && s.name ? `本机 <b>${esc(s.name)}</b> · ${esc(s.ip)}` : '正在加入网络…';
     const hosts = (data.peers || []).filter((p) => p.host);
@@ -123,7 +125,10 @@ class Session {
       case 'hello':
         $('#streamName').textContent = m.host;
         this.setStatus(m.paired ? '正在启动串流…' : '');
+        this.features = new Set(m.features || []);
+        this.onHello(m);
         break;
+      case 'clipboard': this.gotClipboard(m.text); break;
       case 'pair_required': pinDialog.open(this); break;
       case 'pair_failed': pinDialog.error(m.error || 'PIN 错误'); break;
       case 'paired': pinDialog.close(); this.setStatus('配对成功，正在启动串流…'); break;
@@ -147,6 +152,53 @@ class Session {
   }
 
   requestKeyframe() { this.send({ type: 'idr' }); }
+
+  onHello(m) {
+    $('#btnClip').hidden = !this.features.has('clipboard');
+    $('#btnFiles').hidden = !this.features.has('files');
+    if (this.features.has('clipboard')) this.startClipboard();
+  }
+
+  // ----- clipboard -----
+  // Chromium browsers let a focused page read the clipboard once the user
+  // allowed it, so changes sync both ways on their own. Elsewhere reading
+  // needs a click: the toolbar button sends the local clipboard.
+  async startClipboard() {
+    this.clipLast = null;
+    this.clipPending = null;
+    let auto = false;
+    try { auto = (await navigator.permissions.query({ name: 'clipboard-read' })).state !== 'denied'; } catch {}
+    if (!navigator.clipboard?.readText) auto = false;
+    this.clipAuto = auto;
+    const tick = () => { if (document.hasFocus()) { if (this.clipAuto) this.pushClipboard(); this.flushClipboard(); } };
+    window.addEventListener('focus', tick);
+    this.cleanup.push(() => window.removeEventListener('focus', tick));
+    this.clipTimer = setInterval(tick, 1000);
+  }
+  async pushClipboard(manual) {
+    try {
+      const t = await navigator.clipboard.readText();
+      if (t && t.length <= 512 * 1024 && (manual || t !== this.clipLast)) {
+        this.clipLast = t;
+        this.send({ type: 'clipboard', text: t });
+        if (manual) toast('已把本机剪贴板发送到主机');
+      }
+    } catch (e) {
+      if (manual) toast('浏览器不允许读取剪贴板：' + e.message);
+      else this.clipAuto = false; // denied: stop asking every second
+    }
+  }
+  gotClipboard(t) {
+    if (t === this.clipLast) return;
+    this.clipLast = t;
+    this.clipPending = t;
+    this.flushClipboard();
+  }
+  async flushClipboard() {
+    const t = this.clipPending;
+    if (t == null || !document.hasFocus()) return;
+    try { await navigator.clipboard.writeText(t); if (this.clipPending === t) this.clipPending = null; } catch {}
+  }
 
   draw(src, w, h, pts) {
     if (this.canvas.width !== w || this.canvas.height !== h) {
@@ -220,14 +272,14 @@ class Session {
     let lastMove = 0;
 
     on(window, 'keydown', (e) => {
-      if (pinDialog.isOpen()) return;
+      if (modalOpen()) return;
       if (e.ctrlKey && e.altKey && e.shiftKey && this.hotkey(e.code)) { e.preventDefault(); return; }
       const code = KEYMAP[e.code];
       if (code === 58 && MAC_CLIENT) { e.preventDefault(); this.tap(58); return; }
       if (code) { e.preventDefault(); if (!e.repeat || this.held.has(code)) this.key(code, true); }
     });
     on(window, 'keyup', (e) => {
-      if (pinDialog.isOpen()) return;
+      if (modalOpen()) return;
       const code = KEYMAP[e.code];
       if (code === 58 && MAC_CLIENT) { e.preventDefault(); this.tap(58); return; }
       if (code) { e.preventDefault(); if (this.held.has(code)) this.key(code, false); }
@@ -289,6 +341,14 @@ class Session {
     $('#btnStats').onclick = () => this.toggleStats();
     $('#btnFull').onclick = () => this.toggleFullscreen();
     $('#btnMouse').onclick = () => this.toggleMouse();
+    $('#btnFiles').onclick = () => { this.releaseAll(); fileBrowser.open(this); };
+    // Drop files on the picture: upload to the host's Downloads folder.
+    on(c, 'dragover', (e) => { if (this.features?.has('files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+    on(c, 'drop', (e) => {
+      e.preventDefault();
+      if (this.features?.has('files') && e.dataTransfer.files.length) uploadFiles(this.host, '', [...e.dataTransfer.files]);
+    });
+    $('#btnClip').onclick = async () => { await this.pushClipboard(true); this.flushClipboard(); c.focus(); };
     let barTimer;
     on(window, 'mousemove', (e) => {
       if (document.pointerLockElement) return;
@@ -359,9 +419,11 @@ class Session {
     this.cleanup.forEach((f) => f());
     clearInterval(this.padTimer);
     clearInterval(this.statsTimer);
+    clearInterval(this.clipTimer);
     this.video.close();
     this.audio?.close();
     pinDialog.close();
+    fileBrowser.close();
     if (document.pointerLockElement) document.exitPointerLock();
     if (document.fullscreenElement) document.exitFullscreen();
     $('#stream').hidden = true;
@@ -462,6 +524,110 @@ class AudioPlayer {
   }
   close() { try { this.dec.close(); } catch {} this.ctx.close(); }
 }
+
+// ---------- toast ----------
+let toastTimer;
+function toast(msg, ms = 2500) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), ms);
+}
+
+// ---------- files ----------
+const modalOpen = () => pinDialog.isOpen() || fileBrowser.isOpen();
+const fmtSize = (n) => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + ' GB' : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + ' MB'
+  : n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B';
+const qs = (o) => new URLSearchParams(o).toString();
+
+let uploading = Promise.resolve();
+// uploadFiles sends files one after another to a host directory ('' = the
+// host's Downloads folder), showing progress.
+function uploadFiles(host, dir, list) {
+  for (const f of list) {
+    uploading = uploading.then(() => new Promise((done) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/files/put?' + qs({ host, path: dir, name: f.name }));
+      xhr.setRequestHeader('X-Remote-Token', apiToken);
+      const show = (msg) => { toast(msg, 4000); fileBrowser.status(msg); };
+      xhr.upload.onprogress = (e) => show(`上传 ${f.name}：${Math.floor((e.loaded / (e.total || 1)) * 100)}%`);
+      xhr.onload = () => {
+        let r = {};
+        try { r = JSON.parse(xhr.responseText); } catch {}
+        show(xhr.status === 200 ? `已上传到主机：${r.path}` : `上传 ${f.name} 失败：${r.error || xhr.statusText}`);
+        if (xhr.status === 200) fileBrowser.refresh();
+        done();
+      };
+      xhr.onerror = () => { show(`上传 ${f.name} 失败`); done(); };
+      xhr.send(f);
+    }));
+  }
+}
+
+const fileBrowser = {
+  sess: null, cur: null,
+  isOpen() { return $('#filesDialog').open; },
+  open(s) {
+    if (this.sess !== s) { this.cur = null; $('#filesList').replaceChildren(); }
+    this.sess = s;
+    $('#filesDialog').showModal();
+    if (!this.cur) this.load('', '');
+  },
+  close() { if (this.isOpen()) $('#filesDialog').close(); this.sess?.canvas.focus(); },
+  status(msg) { $('#filesStatus').textContent = msg; },
+  refresh() { if (this.cur && this.isOpen()) this.load(this.cur.path, ''); },
+  async load(path, name) {
+    if (!this.sess) return;
+    this.status('正在读取…');
+    try {
+      const r = await fetch('/api/files/list?' + qs({ host: this.sess.host, path, name }), { headers: { 'X-Remote-Token': apiToken } });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || r.statusText);
+      this.cur = d;
+      this.render(d);
+      this.status(`${d.entries.length} 项 · 拖拽文件到这里或画面上即可上传`);
+    } catch (e) {
+      this.status('无法打开：' + e.message);
+    }
+  },
+  render(d) {
+    $('#filesPath').textContent = d.path === '/' && d.parent === '' && d.entries.some((e) => /^[A-Z]:\\$/.test(e.name)) ? '此电脑' : d.path;
+    $('#filesUp').disabled = !d.parent;
+    const rows = d.entries.map((e) => {
+      const row = document.createElement(e.dir ? 'button' : 'a');
+      row.className = 'frow';
+      const when = e.mtime ? new Date(e.mtime * 1000).toLocaleString() : '';
+      row.innerHTML = `<span class="ficon">${e.dir ? '📁' : '📄'}</span><span class="fname">${esc(e.name)}</span>
+        <span class="fsize">${e.dir ? '' : fmtSize(e.size)}</span><span class="fdate">${esc(when)}</span>`;
+      if (e.dir) row.onclick = () => this.load(d.path, e.name);
+      else {
+        row.href = '/api/files/get?' + qs({ host: this.sess.host, path: d.path, name: e.name, token: apiToken });
+        row.download = e.name;
+        row.title = '下载到本机';
+      }
+      return row;
+    });
+    $('#filesList').replaceChildren(...rows);
+    $('#filesList').scrollTop = 0;
+  },
+};
+$('#filesUp').onclick = () => fileBrowser.cur?.parent && fileBrowser.load(fileBrowser.cur.parent, '');
+$('#filesHome').onclick = () => fileBrowser.load('', '');
+$('#filesClose').onclick = () => fileBrowser.close();
+$('#filesUpload').onclick = () => $('#filesInput').click();
+$('#filesInput').onchange = (e) => {
+  const dir = fileBrowser.cur?.path === '/' ? '' : fileBrowser.cur?.path || '';
+  uploadFiles(fileBrowser.sess.host, dir, [...e.target.files]);
+  e.target.value = '';
+};
+$('#filesDialog').addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+$('#filesDialog').addEventListener('drop', (e) => {
+  e.preventDefault();
+  const dir = fileBrowser.cur?.path === '/' ? '' : fileBrowser.cur?.path || '';
+  if (e.dataTransfer.files.length && fileBrowser.sess) uploadFiles(fileBrowser.sess.host, dir, [...e.dataTransfer.files]);
+});
+$('#filesDialog').addEventListener('close', () => fileBrowser.sess?.canvas.focus());
 
 // ---------- pairing dialog ----------
 const pinDialog = {

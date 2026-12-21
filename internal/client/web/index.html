@@ -54,6 +54,8 @@
   <div class="bar" id="bar">
     <span id="streamName"></span>
     <span class="spacer"></span>
+    <button id="btnFiles" title="浏览、下载主机上的文件，或上传文件（也可以直接把文件拖到画面上）" hidden>文件</button>
+    <button id="btnClip" title="把本机剪贴板发送到主机（Chrome / Edge 会自动双向同步）" hidden>剪贴板</button>
     <button id="btnMouse" title="Ctrl+Alt+Shift+M">鼠标：绝对</button>
     <button id="btnStats" title="Ctrl+Alt+Shift+S">统计</button>
     <button id="btnFull" title="Ctrl+Alt+Shift+X">全屏</button>
@@ -61,6 +63,7 @@
   </div>
   <div class="stats" id="stats" hidden></div>
   <div class="status" id="status"></div>
+  <div class="toast" id="toast" hidden></div>
 </div>
 
 <dialog id="pinDialog">
@@ -75,6 +78,23 @@
       <button type="submit" class="primary">配对</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="filesDialog" class="files">
+  <div class="fhead">
+    <h3>主机文件</h3>
+    <span class="spacer"></span>
+    <button type="button" id="filesUpload">上传到此文件夹</button>
+    <button type="button" id="filesClose">关闭</button>
+  </div>
+  <div class="fpath">
+    <button type="button" id="filesUp" title="上一级">↑</button>
+    <button type="button" id="filesHome" title="主目录">⌂</button>
+    <code id="filesPath"></code>
+  </div>
+  <div class="flist" id="filesList"></div>
+  <div class="fstatus" id="filesStatus"></div>
+  <input type="file" id="filesInput" multiple hidden>
 </dialog>
 
 <script type="module" src="app.js"></script>

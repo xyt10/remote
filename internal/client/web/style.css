@@ -70,3 +70,22 @@ dialog p { color: var(--muted); font-size: 13.5px; }
 #pin { width: 100%; font: 600 30px ui-monospace, monospace; letter-spacing: 14px; text-align: center; }
 .err { color: var(--bad) !important; min-height: 1.4em; margin: 8px 0 0; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.toast { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); max-width: 80vw; padding: 8px 16px;
+  background: rgba(22,25,32,.92); border: 1px solid var(--line); border-radius: 10px; font-size: 13.5px; pointer-events: none; }
+.toast[hidden] { display: none; }
+
+dialog.files { width: min(760px, 94vw); padding: 16px 18px; }
+.fhead, .fpath { display: flex; align-items: center; gap: 8px; }
+.fhead h3 { margin: 0; }
+.fhead .spacer { flex: 1; }
+.fpath { margin: 12px 0 8px; }
+.fpath code { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); direction: rtl; text-align: left; }
+.flist { height: min(56vh, 480px); overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: #0f1218; }
+.frow { display: grid; grid-template-columns: 26px 1fr 90px 170px; gap: 8px; align-items: center; width: 100%; padding: 6px 10px;
+  border: 0; border-bottom: 1px solid #1a1e27; border-radius: 0; background: none; color: var(--text); text-decoration: none; text-align: left; font-size: 13.5px; }
+.frow:hover { background: #1a1f2a; }
+.fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fsize, .fdate { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fsize { text-align: right; }
+.fstatus { margin-top: 8px; color: var(--muted); font-size: 12.5px; min-height: 1.4em; }
+@media (max-width: 560px) { .frow { grid-template-columns: 26px 1fr 80px; } .fdate { display: none; } }

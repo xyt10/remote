@@ -102,8 +102,9 @@ func mainDisplayPoints() (float64, float64) {
 	return float64(cgDisplayModeGetWidth(mode)), float64(cgDisplayModeGetHeight(mode))
 }
 
-// AppKit, only for media keys: macOS handles volume, brightness and
-// play/pause as NSSystemDefined events, not as key codes.
+// AppKit, for media keys (macOS handles volume, brightness and play/pause
+// as NSSystemDefined events, not as key codes) and the clipboard's change
+// counter.
 var (
 	akOnce sync.Once
 	akErr  error
@@ -117,6 +118,9 @@ var (
 	nsEventClass      uintptr
 	selOtherEvent     uintptr
 	selCGEvent        uintptr
+	nsPasteboardClass uintptr
+	selGeneralPB      uintptr
+	selChangeCount    uintptr
 )
 
 func loadAppKit() error {
@@ -145,6 +149,9 @@ func loadAppKit() error {
 		nsEventClass = objcGetClass("NSEvent")
 		selOtherEvent = selRegisterName("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:")
 		selCGEvent = selRegisterName("CGEvent")
+		nsPasteboardClass = objcGetClass("NSPasteboard")
+		selGeneralPB = selRegisterName("generalPasteboard")
+		selChangeCount = selRegisterName("changeCount")
 		if nsEventClass == 0 {
 			akErr = fmt.Errorf("AppKit: NSEvent not found")
 		}

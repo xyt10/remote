@@ -223,3 +223,27 @@ func TestVideoDropsWhenBehind(t *testing.T) {
 func contextWithCancel() (context.Context, context.CancelFunc) {
 	return context.WithCancel(context.Background())
 }
+
+func TestCleanName(t *testing.T) {
+	for in, want := range map[string]string{
+		"report.pdf":        "report.pdf",
+		`C:\Users\a\x.txt`:  "x.txt",
+		"../../etc/passwd":  "passwd",
+		`a<b>:c"d|e?f*.txt`: "a_b__c_d_e_f_.txt",
+		"name. ":            "name",
+		"..":                "",
+		"dir/":              "",
+		"":                  "",
+	} {
+		got, err := cleanName(in)
+		if want == "" {
+			if err == nil {
+				t.Errorf("cleanName(%q) = %q, want error", in, got)
+			}
+			continue
+		}
+		if err != nil || got != want {
+			t.Errorf("cleanName(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}

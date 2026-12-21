@@ -30,13 +30,14 @@ var webFS embed.FS
 
 // Client serves the local UI.
 type Client struct {
-	node *mesh.Node
-	logf func(string, ...any)
+	node  *mesh.Node
+	logf  func(string, ...any)
+	token string // guards the file transfer endpoints
 }
 
 // New creates a client on a running mesh node.
 func New(node *mesh.Node, logf func(string, ...any)) *Client {
-	return &Client{node: node, logf: logf}
+	return &Client{node: node, logf: logf, token: newToken()}
 }
 
 // Handler returns the local web UI and API.
@@ -45,6 +46,9 @@ func (c *Client) Handler() http.Handler {
 	sub, _ := fs.Sub(webFS, "web")
 	mux.Handle("/", http.FileServer(http.FS(sub)))
 	mux.HandleFunc("/api/peers", c.handlePeers)
+	mux.HandleFunc("/api/files/list", c.handleFileList)
+	mux.HandleFunc("/api/files/get", c.handleFileGet)
+	mux.HandleFunc("/api/files/put", c.handleFilePut)
 	mux.Handle("/api/session", websocket.Server{Handshake: checkOrigin, Handler: c.handleSession})
 	return guard(mux)
 }
@@ -85,8 +89,10 @@ func (c *Client) handlePeers(w http.ResponseWriter, r *http.Request) {
 	var out struct {
 		Self  coord.Node `json:"self"`
 		Peers []peerJSON `json:"peers"`
+		Token string     `json:"token"` // for the file endpoints
 	}
 	out.Self = c.node.Self()
+	out.Token = c.token
 	for _, p := range c.node.Peers() {
 		out.Peers = append(out.Peers, peerJSON{Node: p, Path: c.node.Path(p.Key)})
 	}
@@ -163,11 +169,14 @@ func (o *wsOut) run(ctx context.Context) {
 }
 
 type browserMsg struct {
-	Type  string              `json:"type"`
-	Host  string              `json:"host"`
-	PIN   string              `json:"pin"`
-	Video *stream.VideoParams `json:"video"`
-	Audio bool                `json:"audio"`
+	Type    string              `json:"type"`
+	Host    string              `json:"host"`
+	PIN     string              `json:"pin"`
+	Video   *stream.VideoParams `json:"video"`
+	Audio   bool                `json:"audio"`
+	Display int                 `json:"display"`
+	Text    string              `json:"text"`
+	Action  string              `json:"action"`
 }
 
 func (c *Client) handleSession(ws *websocket.Conn) {
@@ -227,7 +236,8 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 		fail(errors.New("bad hello from host"))
 		return
 	}
-	out.json(map[string]any{"type": "hello", "host": hello.Name, "paired": hello.Paired, "codecs": hello.Codecs, "screen": hello.Screen})
+	out.json(map[string]any{"type": "hello", "host": hello.Name, "paired": hello.Paired, "codecs": hello.Codecs, "screen": hello.Screen,
+		"displays": hello.Displays, "features": hello.Features, "display": req.Display})
 
 	// Pairing.
 	if !hello.Paired {
@@ -265,7 +275,7 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 	}
 
 	// Start streaming.
-	if err := send(&stream.Msg{Type: stream.MsgStart, Video: req.Video, Audio: req.Audio}); err != nil {
+	if err := send(&stream.Msg{Type: stream.MsgStart, Video: req.Video, Audio: req.Audio, Display: req.Display}); err != nil {
 		fail(err)
 		return
 	}
@@ -308,6 +318,8 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 				out.json(map[string]any{"type": "started", "video": m.Video, "audio": m.Audio})
 			case stream.MsgPong:
 				st.setRTT(time.Since(time.Unix(0, m.T)))
+			case stream.MsgClipboard:
+				out.json(map[string]any{"type": "clipboard", "text": m.Text})
 			case stream.MsgError:
 				out.json(map[string]any{"type": "error", "error": m.Error})
 				if m.Error == "another client started streaming" {
@@ -415,6 +427,12 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 			case "stop":
 				send(&stream.Msg{Type: stream.MsgStop})
 				return
+			case "clipboard":
+				if len(m.Text) <= stream.MaxClipboard {
+					send(&stream.Msg{Type: stream.MsgClipboard, Text: m.Text})
+				}
+			case "action":
+				send(&stream.Msg{Type: stream.MsgAction, Action: m.Action})
 			}
 			continue
 		}

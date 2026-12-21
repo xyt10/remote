@@ -32,6 +32,12 @@ type Config struct {
 	MaxFPS     int
 	MaxKbps    int
 	NoInput    bool
+	// NoClipboard turns clipboard sync off; NoFiles turns file transfer off.
+	NoClipboard bool
+	NoFiles     bool
+	// FilesDir receives uploaded files (default: ~/Downloads).
+	FilesDir  string
+	Clipboard Clipboard // overrides the platform clipboard (tests)
 	// PointerRegion: see InjectorOptions.
 	PointerRegion string
 	Injector      Injector // overrides the platform injector (tests)
@@ -45,6 +51,10 @@ type Host struct {
 	pairing *Pairing
 	input   Injector
 	hasFF   bool
+	clip    Clipboard
+
+	clipMu   sync.Mutex
+	clipLast string // last text seen on or written to the host clipboard
 
 	mu         sync.Mutex
 	active     *session
@@ -95,6 +105,16 @@ func New(node *mesh.Node, cfg Config) (*Host, error) {
 		h.input = nopInjector{}
 	} else {
 		h.input = newInjector(InjectorOptions{Logf: cfg.Logf, PointerRegion: cfg.PointerRegion})
+	}
+	switch {
+	case cfg.NoClipboard:
+	case cfg.Clipboard != nil:
+		h.clip = cfg.Clipboard
+	default:
+		h.clip = newClipboard()
+		if h.clip == nil {
+			cfg.Logf("host: clipboard sync unavailable (Linux: install wl-clipboard, xclip or xsel)")
+		}
 	}
 	p.notify = func(pp *PendingPIN) {
 		cfg.Logf("host: ==== pairing request from %q: PIN %s (valid 2 minutes) ====", pp.Name, pp.PIN)
@@ -169,6 +189,20 @@ func (h *Host) Serve(ctx context.Context) error {
 	}
 }
 
+func (h *Host) features() []string {
+	var f []string
+	if h.clip != nil {
+		f = append(f, stream.FeatureClipboard)
+	}
+	if !h.cfg.NoFiles {
+		f = append(f, stream.FeatureFiles)
+	}
+	if canLock {
+		f = append(f, stream.FeatureLock)
+	}
+	return f
+}
+
 func (h *Host) codecs() []string {
 	if h.hasFF {
 		return []string{"h264", "jpeg"}
@@ -212,11 +246,35 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 	}
 	ctrl := &ctrlWriter{s: s}
 	hello, err := stream.ReadMsg(s)
-	if err != nil || hello.Type != stream.MsgHello {
+	if err != nil {
+		return
+	}
+	switch hello.Type {
+	case stream.MsgHello:
+	case stream.MsgFileList, stream.MsgFileGet, stream.MsgFilePut:
+		if !h.pairing.IsPaired(peer) {
+			s.CancelRead(0)
+			fileErr(s, errors.New("not paired: connect to this host once to pair"))
+			s.Close()
+			select {
+			case <-c.Context().Done():
+			case <-time.After(10 * time.Second):
+			}
+			return
+		}
+		h.serveFile(s, name, hello)
+		// Closing the connection now would drop data still in flight: the
+		// client hangs up once it has everything.
+		select {
+		case <-c.Context().Done():
+		case <-time.After(2 * time.Minute):
+		}
+		return
+	default:
 		return
 	}
 	h.cfg.Logf("host: %s (%s) connected, path %+v", name, peer.Short(), h.node.Path(peer))
-	reply := &stream.Msg{Type: stream.MsgHello, Name: h.node.Self().Name, Version: stream.Version, Paired: h.pairing.IsPaired(peer), Codecs: h.codecs()}
+	reply := &stream.Msg{Type: stream.MsgHello, Name: h.node.Self().Name, Version: stream.Version, Paired: h.pairing.IsPaired(peer), Codecs: h.codecs(), Features: h.features()}
 	if w, hh := screenSize(); w > 0 {
 		reply.Screen = &stream.Size{W: w, H: hh}
 	}
@@ -285,6 +343,15 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 			}
 		case stream.MsgPing:
 			ctrl.send(&stream.Msg{Type: stream.MsgPong, T: m.T})
+		case stream.MsgClipboard:
+			// Only the client that is watching may change the clipboard.
+			if sess != nil && h.pairing.IsPaired(peer) {
+				h.setClipboard(m.Text)
+			}
+		case stream.MsgAction:
+			if sess != nil && h.pairing.IsPaired(peer) {
+				h.action(name, m.Action)
+			}
 		}
 	}
 }
@@ -393,6 +460,7 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 	h.status.Store(fmt.Sprintf("streaming to %s (%s %dfps %dkbps)", name, p.Codec, p.FPS, p.BitrateKbps))
 	h.cfg.Logf("host: streaming to %s: %+v audio=%v", name, p, audio != nil)
 	go h.sendVideo(ctx, s)
+	go h.watchClipboard(ctx, s)
 	if audio != nil {
 		go h.sendAudio(ctx, s)
 	}
@@ -483,6 +551,16 @@ func (h *Host) sendAudio(ctx context.Context, s *session) {
 			}
 			s.conn.SendDatagram(stream.EncodeAudio(&stream.Frame{ID: id, PTS: time.Now().UnixMicro(), Data: pkt}))
 			id++
+		}
+	}
+}
+
+func (h *Host) action(from, a string) {
+	switch a {
+	case stream.ActionLock:
+		h.cfg.Logf("host: %s locked the screen", from)
+		if err := lockScreen(); err != nil {
+			h.cfg.Logf("host: lock screen: %v", err)
 		}
 	}
 }
