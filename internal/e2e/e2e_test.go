@@ -58,6 +58,23 @@ func (r *recInjector) count() int {
 	return len(r.events)
 }
 
+// logf logs to the test until it ends. The mesh, host and client keep
+// running background goroutines for a moment after a test returns, and
+// t.Logf from them then would panic ("Log in goroutine after Test... has
+// completed").
+func logf(t *testing.T) func(string, ...any) {
+	var mu sync.Mutex
+	done := false
+	t.Cleanup(func() { mu.Lock(); done = true; mu.Unlock() })
+	return func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !done {
+			t.Logf(format, args...)
+		}
+	}
+}
+
 func freeAddr(t *testing.T) string {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -74,11 +91,11 @@ func setup(t *testing.T, ctx context.Context, forceRelay bool, loss float64) (*h
 
 // newClient starts another client node and returns its UI base URL.
 func newClient(t *testing.T, ctx context.Context, coordURL, name string) string {
-	cn, err := mesh.Start(ctx, mesh.Config{ControlURL: coordURL, AuthKey: "k", Name: name, StateDir: t.TempDir(), Logf: t.Logf})
+	cn, err := mesh.Start(ctx, mesh.Config{ControlURL: coordURL, AuthKey: "k", Name: name, StateDir: t.TempDir(), Logf: logf(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewServer(client.New(cn, t.Logf).Handler())
+	ts := httptest.NewServer(client.New(cn, logf(t)).Handler())
 	t.Cleanup(ts.Close)
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -95,7 +112,7 @@ func newClient(t *testing.T, ctx context.Context, coordURL, name string) string 
 func setupWithCoord(t *testing.T, ctx context.Context, forceRelay bool, loss float64, opts ...func(*host.Config)) (*host.Host, *recInjector, string, string) {
 	addr := freeAddr(t)
 	srv := coord.NewServer("k", "")
-	srv.Logf = t.Logf
+	srv.Logf = logf(t)
 	go srv.ListenAndServe(ctx, addr, "", "")
 	for i := 0; i < 100; i++ {
 		if c, err := net.Dial("tcp", addr); err == nil {
@@ -105,7 +122,7 @@ func setupWithCoord(t *testing.T, ctx context.Context, forceRelay bool, loss flo
 		time.Sleep(20 * time.Millisecond)
 	}
 	url := "http://" + addr
-	hn, err := mesh.Start(ctx, mesh.Config{ControlURL: url, AuthKey: "k", Name: "desk", StateDir: t.TempDir(), Host: true, ForceRelay: forceRelay, Logf: t.Logf})
+	hn, err := mesh.Start(ctx, mesh.Config{ControlURL: url, AuthKey: "k", Name: "desk", StateDir: t.TempDir(), Host: true, ForceRelay: forceRelay, Logf: logf(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +132,7 @@ func setupWithCoord(t *testing.T, ctx context.Context, forceRelay bool, loss flo
 		FFmpeg:   host.FFmpegConfig{Capture: "test", Encoder: "libx264", GOP: 2 * time.Second},
 		Audio:    "test",
 		Injector: inj,
-		Logf:     t.Logf,
+		Logf:     logf(t),
 	}
 	for _, o := range opts {
 		o(&cfg)
@@ -125,11 +142,11 @@ func setupWithCoord(t *testing.T, ctx context.Context, forceRelay bool, loss flo
 		t.Fatal(err)
 	}
 	go h.Serve(ctx)
-	cn, err := mesh.Start(ctx, mesh.Config{ControlURL: url, AuthKey: "k", Name: "laptop", StateDir: t.TempDir(), ForceRelay: forceRelay, DebugLoss: loss, Logf: t.Logf})
+	cn, err := mesh.Start(ctx, mesh.Config{ControlURL: url, AuthKey: "k", Name: "laptop", StateDir: t.TempDir(), ForceRelay: forceRelay, DebugLoss: loss, Logf: logf(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewServer(client.New(cn, t.Logf).Handler())
+	ts := httptest.NewServer(client.New(cn, logf(t)).Handler())
 	t.Cleanup(ts.Close)
 	deadline := time.Now().Add(10 * time.Second)
 	for {

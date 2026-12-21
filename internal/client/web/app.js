@@ -2,7 +2,7 @@ import { KEYMAP } from './keymap.js';
 
 const $ = (s) => document.querySelector(s);
 const KIND_VIDEO = 1, KIND_AUDIO = 2;
-const EV = { KEY: 1, REL: 2, ABS: 3, BTN: 4, SCROLL: 5, PAD: 6, PADOFF: 7 };
+const EV = { KEY: 1, REL: 2, ABS: 3, BTN: 4, SCROLL: 5, PAD: 6, PADOFF: 7, TEXT: 8 };
 // macOS browsers report Caps Lock as keydown when it turns on and keyup when
 // it turns off; the host expects one press per toggle.
 const MAC_CLIENT = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -30,11 +30,13 @@ function save(k, v) { settings[k] = v; localStorage.setItem('remote.settings', J
 // ---------- host list ----------
 let peersTimer;
 let apiToken = ''; // guards the file endpoints, readable only by this page
+const peerOS = {};
 async function refreshPeers() {
   try {
     const r = await fetch('/api/peers');
     const data = await r.json();
     apiToken = data.token || apiToken;
+    for (const p of data.peers || []) peerOS[p.name] = p.os;
     const s = data.self;
     $('#self').innerHTML = s && s.name ? `本机 <b>${esc(s.name)}</b> · ${esc(s.ip)}` : '正在加入网络…';
     const hosts = (data.peers || []).filter((p) => p.host);
@@ -161,6 +163,7 @@ class Session {
       new Option(`显示器 ${i + 1}：${d.w}×${d.h}${d.primary ? '（主）' : ''}`, i + 1)));
     sel.value = m.display > 0 && m.display <= ds.length ? m.display : 0;
     sel.onchange = () => this.switchDisplay(+sel.value);
+    buildKeysMenu(this, peerOS[this.host], this.features.has('lock'));
     $('#btnClip').hidden = !this.features.has('clipboard');
     $('#btnFiles').hidden = !this.features.has('files');
     if (this.features.has('clipboard')) this.startClipboard();
@@ -264,6 +267,28 @@ class Session {
     this.ev(EV.KEY, (d) => { d.setUint16(0, code); d.setUint8(2, down ? 1 : 0); }, 3);
   }
   tap(code) { this.key(code, true); this.key(code, false); }
+  // combo presses keys in order and releases them in reverse.
+  combo(codes) {
+    this.releaseAll();
+    codes.forEach((c) => this.key(c, true));
+    [...codes].reverse().forEach((c) => this.key(c, false));
+  }
+  // typeText sends text as characters (works with any host keyboard layout).
+  typeText(text) {
+    const enc = new TextEncoder();
+    let chunk = '';
+    const flush = () => {
+      if (!chunk) return;
+      const b = enc.encode(chunk);
+      this.ev(EV.TEXT, (d) => b.forEach((v, i) => d.setUint8(i, v)), b.length);
+      chunk = '';
+    };
+    for (const ch of text.replace(/\0/g, '')) {
+      if (enc.encode(chunk + ch).length > 250) flush();
+      chunk += ch;
+    }
+    flush();
+  }
   button(btn, down) {
     if (down) this.btns.add(btn); else this.btns.delete(btn);
     this.ev(EV.BTN, (d) => { d.setUint8(0, btn); d.setUint8(1, down ? 1 : 0); }, 2);
@@ -357,6 +382,8 @@ class Session {
     $('#btnStats').onclick = () => this.toggleStats();
     $('#btnFull').onclick = () => this.toggleFullscreen();
     $('#btnMouse').onclick = () => this.toggleMouse();
+    $('#btnKeys').onclick = (e) => { e.stopPropagation(); toggleKeysMenu(); };
+    on(window, 'mousedown', (e) => { if (!$('#keysMenu').contains(e.target) && e.target !== $('#btnKeys')) toggleKeysMenu(false); });
     $('#btnFiles').onclick = () => { this.releaseAll(); fileBrowser.open(this); };
     // Drop files on the picture: upload to the host's Downloads folder.
     on(c, 'dragover', (e) => { if (this.features?.has('files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
@@ -440,6 +467,7 @@ class Session {
     this.audio?.close();
     pinDialog.close();
     fileBrowser.close();
+    toggleKeysMenu(false);
     if (document.pointerLockElement) document.exitPointerLock();
     if (document.fullscreenElement) document.exitFullscreen();
     $('#stream').hidden = true;
@@ -553,6 +581,59 @@ function toast(msg, ms = 2500) {
   toastTimer = setTimeout(() => (t.hidden = true), ms);
 }
 
+// ---------- shortcut menu ----------
+// evdev codes
+const K = { CTRL: 29, ALT: 56, SHIFT: 42, META: 125, TAB: 15, ESC: 1, F4: 62, SPACE: 57, UP: 103,
+  D: 32, E: 18, R: 19, S: 31, T: 20, Q: 16, W: 17, N3: 4, N4: 5, PRINT: 99 };
+const SHORTCUTS = {
+  windows: [
+    ['开始菜单', 'Win', [K.META]], ['切换窗口', 'Alt+Tab', [K.ALT, K.TAB]], ['任务视图', 'Win+Tab', [K.META, K.TAB]],
+    ['显示桌面', 'Win+D', [K.META, K.D]], ['文件资源管理器', 'Win+E', [K.META, K.E]], ['运行', 'Win+R', [K.META, K.R]],
+    ['任务管理器', 'Ctrl+Shift+Esc', [K.CTRL, K.SHIFT, K.ESC]], ['关闭窗口', 'Alt+F4', [K.ALT, K.F4]],
+    ['截图', 'Win+Shift+S', [K.META, K.SHIFT, K.S]],
+  ],
+  darwin: [
+    ['聚焦搜索', '⌘ 空格', [K.META, K.SPACE]], ['切换应用', '⌘ Tab', [K.META, K.TAB]], ['调度中心', '⌃ ↑', [K.CTRL, K.UP]],
+    ['关闭窗口', '⌘ W', [K.META, K.W]], ['退出应用', '⌘ Q', [K.META, K.Q]], ['强制退出', '⌥ ⌘ Esc', [K.META, K.ALT, K.ESC]],
+    ['截取全屏', '⇧ ⌘ 3', [K.META, K.SHIFT, K.N3]], ['截取区域', '⇧ ⌘ 4', [K.META, K.SHIFT, K.N4]],
+  ],
+  linux: [
+    ['活动 / 开始', 'Super', [K.META]], ['切换窗口', 'Alt+Tab', [K.ALT, K.TAB]], ['关闭窗口', 'Alt+F4', [K.ALT, K.F4]],
+    ['终端', 'Ctrl+Alt+T', [K.CTRL, K.ALT, K.T]], ['截图', 'PrtSc', [K.PRINT]],
+  ],
+};
+function buildKeysMenu(s, os, canLock) {
+  const items = (SHORTCUTS[os] || SHORTCUTS.windows).map(([label, keys, codes]) => {
+    const b = document.createElement('button');
+    b.innerHTML = `<span>${esc(label)}</span><kbd>${esc(keys)}</kbd>`;
+    b.onclick = () => { s.combo(codes); toggleKeysMenu(false); s.canvas.focus(); };
+    return b;
+  });
+  if (canLock) {
+    const b = document.createElement('button');
+    b.innerHTML = '<span>锁定主机屏幕</span><kbd>🔒</kbd>';
+    b.onclick = () => { s.send({ type: 'action', action: 'lock' }); toggleKeysMenu(false); toast('已请求锁定主机屏幕'); };
+    items.push(b);
+  }
+  const t = document.createElement('button');
+  t.innerHTML = '<span>输入文本…</span><kbd>Aa</kbd>';
+  t.onclick = () => {
+    toggleKeysMenu(false);
+    s.releaseAll();
+    const text = prompt('要在主机上输入的文字（按字符发送，不受主机键盘布局和输入法影响）：');
+    if (text) s.typeText(text);
+    s.canvas.focus();
+  };
+  items.push(t);
+  $('#keysMenu').replaceChildren(...items);
+  $('#btnKeys').hidden = false;
+}
+function toggleKeysMenu(show) {
+  const m = $('#keysMenu');
+  m.hidden = show === undefined ? !m.hidden : !show;
+  $('#bar').classList.toggle('pinned', !m.hidden);
+}
+
 // ---------- files ----------
 const modalOpen = () => pinDialog.isOpen() || fileBrowser.isOpen();
 const fmtSize = (n) => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + ' GB' : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + ' MB'
@@ -610,7 +691,11 @@ const fileBrowser = {
     }
   },
   render(d) {
-    $('#filesPath').textContent = d.path === '/' && d.parent === '' && d.entries.some((e) => /^[A-Z]:\\$/.test(e.name)) ? '此电脑' : d.path;
+    const shown = d.path === '/' && d.parent === '' && d.entries.some((e) => /^[A-Z]:\\$/.test(e.name)) ? '此电脑' : d.path;
+    // An LTR span inside the RTL box: long paths are cut on the left, the
+    // current folder stays visible, and slashes keep their place.
+    $('#filesPath').innerHTML = `<span dir="ltr">${esc(shown)}</span>`;
+    $('#filesPath').title = shown;
     $('#filesUp').disabled = !d.parent;
     const rows = d.entries.map((e) => {
       const row = document.createElement(e.dir ? 'button' : 'a');

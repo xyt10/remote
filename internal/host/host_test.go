@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -125,7 +126,7 @@ func needFFmpeg(t *testing.T) string {
 // The ffmpeg JPEG source (macOS's JPEG codec) delivers decodable images.
 func TestFFmpegJPEG(t *testing.T) {
 	ff := needFFmpeg(t)
-	v, err := startFFmpegJPEG(FFmpegConfig{Path: ff, Capture: "test", Logf: t.Logf}, stream.VideoParams{Codec: "jpeg", Width: 640, Height: 360, FPS: 30})
+	v, err := startFFmpegJPEG(FFmpegConfig{Path: ff, Capture: "test", Logf: testLogf(t)}, stream.VideoParams{Codec: "jpeg", Width: 640, Height: 360, FPS: 30})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +158,7 @@ func TestKeyframeRequestWhileStarting(t *testing.T) {
 		t.Skip(err)
 	}
 	defer cmd.Process.Kill()
-	v := &ffmpegVideo{cfg: FFmpegConfig{Logf: t.Logf}, cmd: cmd}
+	v := &ffmpegVideo{cfg: FFmpegConfig{Logf: testLogf(t)}, cmd: cmd}
 	v.RequestKeyframe()
 	if v.restarting || !v.lastRestart.IsZero() {
 		t.Fatal("encoder restarted before its first frame")
@@ -199,7 +200,7 @@ func TestFrameGate(t *testing.T) {
 // When the sender falls behind, frames are dropped until a keyframe instead
 // of queueing up.
 func TestVideoDropsWhenBehind(t *testing.T) {
-	v := &ffmpegVideo{out: make(chan *encodedFrame, videoQueueLen), cfg: FFmpegConfig{Logf: t.Logf}}
+	v := &ffmpegVideo{out: make(chan *encodedFrame, videoQueueLen), cfg: FFmpegConfig{Logf: testLogf(t)}}
 	v.ctx, v.cancel = contextWithCancel()
 	defer v.cancel()
 	v.emit(&encodedFrame{key: true})
@@ -283,5 +284,20 @@ func TestPickDisplay(t *testing.T) {
 	}
 	if d := pickDisplay(ds, 0); defaultIsPrimary != (d != nil && d.Name == "b") {
 		t.Fatalf("default: %+v", d)
+	}
+}
+
+// testLogf logs to the test until it ends; background goroutines that log
+// after the test returned would otherwise panic.
+func testLogf(t *testing.T) func(string, ...any) {
+	var mu sync.Mutex
+	done := false
+	t.Cleanup(func() { mu.Lock(); done = true; mu.Unlock() })
+	return func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !done {
+			t.Logf(format, args...)
+		}
 	}
 }

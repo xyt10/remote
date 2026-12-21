@@ -54,6 +54,7 @@
   <div class="bar" id="bar">
     <span id="streamName"></span>
     <span class="spacer"></span>
+    <button id="btnKeys" title="发送快捷键、锁定主机、输入文字" hidden>快捷键 ▾</button>
     <select id="display" title="要看的显示器" hidden></select>
     <button id="btnFiles" title="浏览、下载主机上的文件，或上传文件（也可以直接把文件拖到画面上）" hidden>文件</button>
     <button id="btnClip" title="把本机剪贴板发送到主机（Chrome / Edge 会自动双向同步）" hidden>剪贴板</button>
@@ -62,6 +63,7 @@
     <button id="btnFull" title="Ctrl+Alt+Shift+X">全屏</button>
     <button id="btnQuit" class="danger" title="Ctrl+Alt+Shift+Q">断开</button>
   </div>
+  <div class="keys-menu" id="keysMenu" hidden></div>
   <div class="stats" id="stats" hidden></div>
   <div class="status" id="status"></div>
   <div class="toast" id="toast" hidden></div>
