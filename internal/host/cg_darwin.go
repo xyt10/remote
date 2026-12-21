@@ -13,6 +13,11 @@ import (
 // directly, so the binary needs no cgo and cross-compiles from any OS.
 
 type cgPoint struct{ X, Y float64 }
+type cgSize struct{ W, H float64 }
+type cgRect struct {
+	Origin cgPoint
+	Size   cgSize
+}
 
 var (
 	cgOnce sync.Once
@@ -30,6 +35,8 @@ var (
 	cgEventSetType                  func(ev uintptr, typ uint32)
 	cgEventKeyboardSetUnicodeString func(ev uintptr, n uint64, s *uint16)
 	cgMainDisplayID                 func() uint32
+	cgGetActiveDisplayList          func(max uint32, ids *uint32, count *uint32) int32
+	cgDisplayBounds                 func(id uint32) cgRect
 	cgDisplayPixelsWide             func(id uint32) uint64
 	cgDisplayPixelsHigh             func(id uint32) uint64
 	cgDisplayCopyDisplayMode        func(id uint32) uintptr
@@ -77,6 +84,8 @@ func loadCG() error {
 		purego.RegisterLibFunc(&cgEventSetType, cg, "CGEventSetType")
 		purego.RegisterLibFunc(&cgEventKeyboardSetUnicodeString, cg, "CGEventKeyboardSetUnicodeString")
 		purego.RegisterLibFunc(&cgMainDisplayID, cg, "CGMainDisplayID")
+		purego.RegisterLibFunc(&cgGetActiveDisplayList, cg, "CGGetActiveDisplayList")
+		purego.RegisterLibFunc(&cgDisplayBounds, cg, "CGDisplayBounds")
 		purego.RegisterLibFunc(&cgDisplayPixelsWide, cg, "CGDisplayPixelsWide")
 		purego.RegisterLibFunc(&cgDisplayPixelsHigh, cg, "CGDisplayPixelsHigh")
 		purego.RegisterLibFunc(&cgDisplayCopyDisplayMode, cg, "CGDisplayCopyDisplayMode")

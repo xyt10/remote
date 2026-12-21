@@ -433,6 +433,15 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 				}
 			case "action":
 				send(&stream.Msg{Type: stream.MsgAction, Action: m.Action})
+			case "display":
+				// Restart the stream on another monitor; the new stream
+				// starts with a keyframe, deltas before it are useless.
+				req.Display = m.Display
+				needKey.Lock()
+				waitingKey = true
+				lastIDR = time.Now().Add(2 * time.Second)
+				needKey.Unlock()
+				send(&stream.Msg{Type: stream.MsgStart, Video: req.Video, Audio: req.Audio, Display: req.Display})
 			}
 			continue
 		}

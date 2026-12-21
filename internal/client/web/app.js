@@ -107,7 +107,8 @@ class Session {
 
     const ws = (this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/session`));
     ws.binaryType = 'arraybuffer';
-    ws.onopen = () => ws.send(JSON.stringify({ type: 'connect', host, video, audio }));
+    const display = (settings.displays || {})[host] || 0;
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'connect', host, video, audio, display }));
     ws.onmessage = (e) => (typeof e.data === 'string' ? this.onControl(JSON.parse(e.data)) : this.onData(e.data));
     ws.onclose = () => this.end(this.lastError || '连接已关闭');
 
@@ -154,9 +155,24 @@ class Session {
   requestKeyframe() { this.send({ type: 'idr' }); }
 
   onHello(m) {
+    const ds = m.displays || [], sel = $('#display');
+    sel.hidden = ds.length < 2;
+    sel.replaceChildren(new Option('显示器：默认', 0), ...ds.map((d, i) =>
+      new Option(`显示器 ${i + 1}：${d.w}×${d.h}${d.primary ? '（主）' : ''}`, i + 1)));
+    sel.value = m.display > 0 && m.display <= ds.length ? m.display : 0;
+    sel.onchange = () => this.switchDisplay(+sel.value);
     $('#btnClip').hidden = !this.features.has('clipboard');
     $('#btnFiles').hidden = !this.features.has('files');
     if (this.features.has('clipboard')) this.startClipboard();
+  }
+
+  switchDisplay(n) {
+    save('displays', Object.assign({}, settings.displays, { [this.host]: n }));
+    this.releaseAll();
+    this.video.reset();
+    this.setStatus('正在切换显示器…');
+    this.send({ type: 'display', display: n });
+    this.canvas.focus();
   }
 
   // ----- clipboard -----
@@ -463,6 +479,7 @@ class H264Player {
     this.dec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: pts, data }));
   }
   close() { if (this.dec && this.dec.state !== 'closed') this.dec.close(); }
+  reset() { this.close(); this.dec = null; this.codec = ''; this.waitKey = true; }
 }
 
 // avc1.PPCCLL from the SPS NAL in an Annex B keyframe.
@@ -489,6 +506,7 @@ class JPEGPlayer {
       .finally(() => this.busy--);
   }
   close() {}
+  reset() {}
 }
 
 // ---------- audio ----------

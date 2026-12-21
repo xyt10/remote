@@ -54,7 +54,9 @@ button.danger { color: #ffd2d2; border-color: rgba(255,107,107,.4); }
   background: linear-gradient(rgba(0,0,0,.75), rgba(0,0,0,0)); opacity: 0; transition: opacity .2s; font-size: 13px; }
 .bar:hover, .bar.show { opacity: 1; }
 .bar .spacer { flex: 1; }
-.bar button { padding: 4px 10px; font-size: 13px; background: rgba(30,34,44,.85); }
+.bar button, .bar select { padding: 4px 10px; font-size: 13px; background: rgba(30,34,44,.85); width: auto; }
+.bar select { border-radius: 8px; border: 1px solid #333a48; color: var(--text); }
+.bar select[hidden] { display: none; }
 .stats { position: absolute; top: 48px; left: 12px; padding: 10px 14px; background: rgba(0,0,0,.7); border-radius: 8px;
   display: grid; grid-template-columns: auto auto; gap: 2px 14px; font-size: 12.5px; line-height: 1.6; color: #cfe3ff;
   font-variant-numeric: tabular-nums; pointer-events: none; }

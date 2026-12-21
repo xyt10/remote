@@ -73,8 +73,8 @@ type Size struct {
 	H int `json:"h"`
 }
 
-// Display is one monitor of the host, in the host's desktop coordinates
-// (pixels).
+// Display is one monitor of the host: its position in the host's desktop
+// layout and its size in pixels (what capture delivers).
 type Display struct {
 	Name    string `json:"name"`
 	X       int    `json:"x"`

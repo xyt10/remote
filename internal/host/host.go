@@ -61,6 +61,7 @@ type Host struct {
 	conns      map[*quic.Conn]key.Public
 	inputOwner *quic.Conn   // connection whose input was injected last
 	status     atomic.Value // string
+	frameID    atomic.Uint32
 }
 
 // New creates a host on a running mesh node.
@@ -278,6 +279,9 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 	if w, hh := screenSize(); w > 0 {
 		reply.Screen = &stream.Size{W: w, H: hh}
 	}
+	if c := h.cfg.FFmpeg.Capture; c == "" || c == "auto" {
+		reply.Displays = publicDisplays(listDisplays())
+	}
 	if err := ctrl.send(reply); err != nil {
 		return
 	}
@@ -412,6 +416,15 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 	p := *m.Video
 	p.FPS = min(max(p.FPS, 1), h.cfg.MaxFPS)
 	p.BitrateKbps = min(max(p.BitrateKbps, 500), h.cfg.MaxKbps)
+	// Which monitor: only the built-in capture can choose.
+	fc := h.cfg.FFmpeg
+	auto := fc.Capture == "" || fc.Capture == "auto"
+	if auto {
+		fc.disp = pickDisplay(listDisplays(), m.Display)
+	}
+	if ds, ok := h.input.(displaySetter); ok {
+		ds.setDisplay(fc.disp)
+	}
 	var video VideoSource
 	var err error
 	switch p.Codec {
@@ -419,13 +432,13 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 		if !h.hasFF {
 			return nil, errors.New("h264 needs ffmpeg on the host; use the jpeg codec")
 		}
-		video, err = startFFmpegVideo(h.cfg.FFmpeg, p)
+		video, err = startFFmpegVideo(fc, p)
 	case "jpeg":
-		switch test := h.cfg.FFmpeg.Capture == "test"; {
+		switch test := fc.Capture == "test"; {
 		case test || nativeScreenshot:
-			video = startJPEGVideo(p, test, h.cfg.Logf)
+			video = startJPEGVideo(p, test, fc.disp, h.cfg.Logf)
 		case h.hasFF:
-			video, err = startFFmpegJPEG(h.cfg.FFmpeg, p)
+			video, err = startFFmpegJPEG(fc, p)
 		default:
 			return nil, errors.New("screen capture on this host needs ffmpeg (macOS: brew install ffmpeg)")
 		}
@@ -491,7 +504,6 @@ func (h *Host) sendVideo(ctx context.Context, s *session) {
 	defer close(s.done)
 	pk := &stream.Packetizer{FECPercent: h.cfg.FECPercent}
 	var gate frameGate
-	var id uint32
 	for {
 		var f *encodedFrame
 		var ok bool
@@ -512,11 +524,13 @@ func (h *Host) sendVideo(ctx context.Context, s *session) {
 			}
 			continue
 		}
-		fr := &stream.Frame{ID: id, PTS: time.Now().UnixMicro(), Data: f.data}
+		// IDs continue across sessions: the client's reassembler drops ids
+		// below the ones it has seen, so a restarted stream (another
+		// display) must not start again at 0.
+		fr := &stream.Frame{ID: h.frameID.Add(1), PTS: time.Now().UnixMicro(), Data: f.data}
 		if f.key {
 			fr.Flags |= stream.FlagKeyframe
 		}
-		id++
 		pkts, err := pk.Packetize(fr)
 		if err != nil {
 			h.cfg.Logf("host: dropping frame: %v", err)

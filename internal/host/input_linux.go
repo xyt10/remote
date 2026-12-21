@@ -153,6 +153,7 @@ type linuxInjector struct {
 	lastAbs bool
 	held    heldTracker
 	btnDev  map[uint16]*uinputDev // device each held button went down on
+	disp    *display              // monitor the absolute pointer is aimed at (nil: whole screen)
 	warnPad bool
 	scroll  scrollAccum
 }
@@ -175,6 +176,25 @@ func newInjector(opts InjectorOptions) Injector {
 		logf("host: absolute pointer unavailable: %v", err)
 	}
 	return &linuxInjector{logf: logf, kbd: kbd, abs: abs, held: heldTracker{}, btnDev: map[uint16]*uinputDev{}}
+}
+
+func (l *linuxInjector) setDisplay(d *display) {
+	l.mu.Lock()
+	l.disp = d
+	l.mu.Unlock()
+}
+
+// absolute maps 0..65535 over the streamed monitor onto the absolute
+// device, which spans the whole X screen. Caller holds l.mu.
+func (l *linuxInjector) absolute(x, y int32) (int32, int32) {
+	d := l.disp
+	if d == nil || d.desk.Dx() < 2 || d.desk.Dy() < 2 {
+		return x, y
+	}
+	gx := int64(d.X) + int64(x)*int64(max(d.W-1, 0))/65535
+	gy := int64(d.Y) + int64(y)*int64(max(d.H-1, 0))/65535
+	return int32((gx - int64(d.desk.Min.X)) * 65535 / int64(d.desk.Dx()-1)),
+		int32((gy - int64(d.desk.Min.Y)) * 65535 / int64(d.desk.Dy()-1))
 }
 
 func (l *linuxInjector) pointer() *uinputDev {
@@ -202,7 +222,8 @@ func (l *linuxInjector) Inject(e *stream.InputEvent) {
 			return
 		}
 		l.lastAbs = true
-		l.abs.emit([3]int32{evAbs, absX, e.X}, [3]int32{evAbs, absY, e.Y})
+		x, y := l.absolute(e.X, e.Y)
+		l.abs.emit([3]int32{evAbs, absX, x}, [3]int32{evAbs, absY, y})
 	case stream.InputMouseBtn:
 		if int(e.Button) >= len(mouseButtons) {
 			return

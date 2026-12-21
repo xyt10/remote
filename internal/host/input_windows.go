@@ -108,6 +108,7 @@ type windowsInjector struct {
 	desktop uintptr
 
 	// Owned by the injection thread.
+	disp     *display // monitor the pointer is mapped onto (nil: primary)
 	held     heldTracker
 	bus      *vigemBus
 	busErr   error
@@ -222,7 +223,9 @@ func (w *windowsInjector) key(code uint16, down bool) {
 	w.sendKey(k)
 }
 
-// absolute maps 0..65535 over the streamed screen to SendInput's 0..65535
+func (w *windowsInjector) setDisplay(d *display) { w.do(func() { w.disp = d }) }
+
+// absolute maps 0..65535 over the streamed monitor to SendInput's 0..65535
 // over the virtual desktop. The default capture is the primary monitor,
 // whose top-left corner is (0,0) in virtual desktop coordinates.
 func (w *windowsInjector) absolute(x, y int32) (int32, int32) {
@@ -231,9 +234,13 @@ func (w *windowsInjector) absolute(x, y int32) (int32, int32) {
 	}
 	vx, vy := metric(smXVirtualScreen), metric(smYVirtualScreen)
 	vw, vh := max(metric(smCxVirtualScreen), 2), max(metric(smCyVirtualScreen), 2)
+	ox, oy := int64(0), int64(0)
 	pw, ph := max(metric(smCxScreen), 1), max(metric(smCyScreen), 1)
-	px := int64(x) * int64(pw-1) / 65535
-	py := int64(y) * int64(ph-1) / 65535
+	if d := w.disp; d != nil {
+		ox, oy, pw, ph = int64(d.X), int64(d.Y), max(int32(d.W), 1), max(int32(d.H), 1)
+	}
+	px := ox + int64(x)*int64(pw-1)/65535
+	py := oy + int64(y)*int64(ph-1)/65535
 	return int32((px - int64(vx)) * 65535 / int64(vw-1)), int32((py - int64(vy)) * 65535 / int64(vh-1))
 }
 

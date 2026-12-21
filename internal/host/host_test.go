@@ -9,6 +9,8 @@ import (
 	"image/jpeg"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -245,5 +247,41 @@ func TestCleanName(t *testing.T) {
 		if err != nil || got != want {
 			t.Errorf("cleanName(%q) = %q, %v; want %q", in, got, err, want)
 		}
+	}
+}
+
+func TestCaptureArgsDisplay(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("x11grab arguments")
+	}
+	t.Setenv("DISPLAY", ":1")
+	d := &display{Display: stream.Display{X: 1920, Y: 0, W: 2560, H: 1440}}
+	args, err := captureArgs("ffmpeg", "auto", 60, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(args, " ")
+	if want := "-f x11grab -framerate 60 -draw_mouse 1 -video_size 2560x1440 -i :1+1920,0"; got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	args, _ = captureArgs("ffmpeg", "auto", 30, nil)
+	if got := strings.Join(args, " "); got != "-f x11grab -framerate 30 -draw_mouse 1 -i :1" {
+		t.Fatalf("default: %s", got)
+	}
+}
+
+func TestPickDisplay(t *testing.T) {
+	ds := []display{
+		{Display: stream.Display{Name: "a", X: -1920, W: 1920, H: 1080}},
+		{Display: stream.Display{Name: "b", W: 2560, H: 1440, Primary: true}},
+	}
+	if d := pickDisplay(ds, 1); d == nil || d.Name != "a" {
+		t.Fatalf("pick 1: %+v", d)
+	}
+	if d := pickDisplay(ds, 3); defaultIsPrimary != (d != nil && d.Name == "b") {
+		t.Fatalf("pick of a missing display: %+v", d)
+	}
+	if d := pickDisplay(ds, 0); defaultIsPrimary != (d != nil && d.Name == "b") {
+		t.Fatalf("default: %+v", d)
 	}
 }

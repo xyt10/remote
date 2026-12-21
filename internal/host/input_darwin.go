@@ -90,6 +90,7 @@ type macInjector struct {
 	logf func(string, ...any)
 
 	mu        sync.Mutex
+	disp      *display // monitor the pointer is mapped onto (nil: main)
 	src       uintptr
 	held      heldTracker
 	mods      map[uint16]bool
@@ -273,13 +274,13 @@ func (m *macInjector) Inject(e *stream.InputEvent) {
 			m.checkAccess()
 		}
 	case stream.InputMouseAbs:
-		w, h := mainDisplayPoints()
-		p := cgPoint{X: float64(e.X) / 65535 * (w - 1), Y: float64(e.Y) / 65535 * (h - 1)}
+		x, y, w, h := m.bounds()
+		p := cgPoint{X: x + float64(e.X)/65535*(w-1), Y: y + float64(e.Y)/65535*(h-1)}
 		m.moveTo(p, 0, 0)
 	case stream.InputMouseRel:
-		w, h := mainDisplayPoints()
+		x, y, w, h := m.bounds()
 		p := m.location()
-		p.X, p.Y = clamp(p.X+float64(e.X), 0, w-1), clamp(p.Y+float64(e.Y), 0, h-1)
+		p.X, p.Y = clamp(p.X+float64(e.X), x, x+w-1), clamp(p.Y+float64(e.Y), y, y+h-1)
 		m.moveTo(p, int64(e.X), int64(e.Y))
 	case stream.InputMouseBtn:
 		if int(e.Button) < len(mouseButtons) {
@@ -311,6 +312,21 @@ func (m *macInjector) Inject(e *stream.InputEvent) {
 			m.logf("host: gamepads are not supported on macOS hosts (no virtual controller API without a DriverKit extension)")
 		}
 	}
+}
+
+func (m *macInjector) setDisplay(d *display) {
+	m.mu.Lock()
+	m.disp = d
+	m.mu.Unlock()
+}
+
+// bounds is the streamed display in points. Caller holds m.mu.
+func (m *macInjector) bounds() (x, y, w, h float64) {
+	if d := m.disp; d != nil && d.pt[2] > 0 {
+		return d.pt[0], d.pt[1], d.pt[2], d.pt[3]
+	}
+	w, h = mainDisplayPoints()
+	return 0, 0, w, h
 }
 
 func (m *macInjector) ReleaseAll() {

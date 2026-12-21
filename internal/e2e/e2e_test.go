@@ -582,3 +582,38 @@ func TestFileTransfer(t *testing.T) {
 		t.Fatalf("cross-site list: %v %v", r.StatusCode, err)
 	}
 }
+
+// Switching displays restarts the stream on the same connection; frames
+// must keep coming at once (frame ids continue, so the client does not drop
+// the new stream's frames as old ones).
+func TestRestartStreamMidSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	h, _, base, _ := setupWithCoord(t, ctx, false, 0)
+	ws, send := dialSession(t, base, "jpeg")
+	pairAndStream(t, h, ws, send)
+	frames := 0
+	ws.SetReadDeadline(time.Now().Add(20 * time.Second))
+	for frames < 45 { // ~3 s of the test pattern
+		if _, err := next(t, ws, &frames); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(map[string]any{"type": "display", "display": 1})
+	for {
+		m, err := next(t, ws, &frames)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m["type"] == "started" {
+			break
+		}
+	}
+	frames = 0
+	ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for frames < 5 {
+		if _, err := next(t, ws, &frames); err != nil {
+			t.Fatalf("restarted stream: %d frames in 2 s: %v", frames, err)
+		}
+	}
+}
