@@ -32,7 +32,7 @@ var (
 	targetXbox360    = uint32(0)
 	xboxVendor       = uint16(0x045E)
 	xboxProduct      = uint16(0x028E)
-	errViGEmNotFound = errors.New("ViGEmBus driver not installed (https://github.com/nefarius/ViGEmBus/releases)")
+	errViGEmNotFound = errors.New("ViGEmBus driver not installed: run `remote setup` on this computer")
 )
 
 type vigemBus struct {
@@ -68,6 +68,16 @@ func openViGEm() (*vigemBus, error) {
 		return b, nil
 	}
 	return nil, lastErr
+}
+
+// GamepadDriverInstalled reports whether ViGEmBus is installed and usable.
+func GamepadDriverInstalled() bool {
+	b, err := openViGEm()
+	if err != nil {
+		return false
+	}
+	b.close()
+	return true
 }
 
 func le32(vals ...uint32) []byte {

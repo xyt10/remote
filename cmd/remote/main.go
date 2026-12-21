@@ -43,8 +43,10 @@ const usage = `remote %s — 自托管远程桌面（组网 + 串流 + 客户端
   remote host   [flags]   在被控电脑上运行：抓屏、编码、串流、注入键鼠（类似 Sunshine）
   remote client [flags]   在你手边的电脑上运行：浏览器里看画面、操作（类似 Moonlight）
   remote peers  [flags]   列出网络里的设备和连接路径
+  remote setup            在被控电脑上运行一次：准备内置的 ffmpeg、安装需要的驱动（手柄、声音、键鼠权限）
   remote install host|client [flags]   设为登录后自动运行（参数同上）
   remote uninstall host|client         取消自动运行
+  remote licenses         内置第三方程序的许可证和源码地址
   remote version
 
 每个子命令加 -h 查看参数。公共参数也可以用环境变量 REMOTE_CONTROL、REMOTE_AUTHKEY 提供。
@@ -75,8 +77,13 @@ func main() {
 		err = runUninstall(os.Args[2:])
 	case "autostart":
 		err = runAutostart(ctx, os.Args[2:])
+	case "setup":
+		err = runSetup(os.Args[2:])
+	case "licenses":
+		err = runLicenses()
 	case "version", "-v", "--version":
 		fmt.Println(version)
+		fmt.Print(bundledSummary())
 	case "help", "-h", "--help":
 		fmt.Fprintf(os.Stdout, usage, version)
 	default:
@@ -184,7 +191,7 @@ type hostOpts struct {
 func hostFlagSet(o *hostOpts) *flag.FlagSet {
 	fs := flag.NewFlagSet("host", flag.ExitOnError)
 	o.nf.register(fs, "host", 41641)
-	fs.StringVar(&o.ffmpeg, "ffmpeg", "ffmpeg", "ffmpeg 可执行文件")
+	fs.StringVar(&o.ffmpeg, "ffmpeg", "auto", "ffmpeg 可执行文件；auto = 用内置的，没有时用 PATH 里的")
 	fs.StringVar(&o.capture, "capture", "auto", "画面来源：auto（本机主屏幕）、test（测试图案）或自定义 ffmpeg 输入参数，可用 {fps}")
 	fs.StringVar(&o.encoder, "encoder", "auto", "H.264 编码器：auto、libx264、h264_nvenc、h264_qsv、h264_amf、h264_vaapi、h264_videotoolbox")
 	fs.DurationVar(&o.gop, "gop", 4*time.Second, "关键帧间隔（丢包时另会按需重启编码器拿关键帧）")

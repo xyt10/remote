@@ -43,7 +43,7 @@ func platformAudio(ffmpeg string, logf func(string, ...any)) (*audioInput, error
 			}
 		}
 	}
-	logf("host: no loopback audio device found. Install BlackHole (https://github.com/ExistentialAudio/BlackHole), " +
+	logf("host: no loopback audio device found. Run `remote setup` to install BlackHole, then " +
 		"create a Multi-Output Device with your speakers + BlackHole in Audio MIDI Setup and select it as output; or pass -audio")
 	return nil, nil
 }

@@ -165,7 +165,7 @@ func newInjector(opts InjectorOptions) Injector {
 	keys = append(keys, mouseButtons[:]...)
 	kbd, err := newUinput("Remote Keyboard/Mouse", busVirtual, 0x1209, 0x5201, keys, []uint16{relX, relY, relWheel, relHWheel}, nil)
 	if err != nil {
-		logf("host: input disabled: cannot use /dev/uinput (%v). Grant access, e.g. `sudo setfacl -m u:$USER:rw /dev/uinput`", err)
+		logf("host: input disabled: cannot use /dev/uinput (%v). Run `remote setup` once, or grant access with `sudo setfacl -m u:$USER:rw /dev/uinput`", err)
 		return nopInjector{logf}
 	}
 	abs, err := newUinput("Remote Absolute Pointer", busVirtual, 0x1209, 0x5202, mouseButtons[:], []uint16{relWheel, relHWheel},

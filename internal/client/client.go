@@ -350,7 +350,8 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 		}
 	}
 	go func() {
-		defer cancel()
+		// No cancel here: when the connection dies, the control reader
+		// reports it to the page and ends the session.
 		for {
 			pkt, err := qc.ReceiveDatagram(ctx)
 			if err != nil {
@@ -424,6 +425,7 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 		}
 		input.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		if _, err := input.Write(b); err != nil {
+			out.json(map[string]any{"type": "error", "error": "connection to host lost"})
 			return
 		}
 	}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 
+	"github.com/xyt10/remote/internal/bundle"
 	"github.com/xyt10/remote/internal/key"
 	"github.com/xyt10/remote/internal/mesh"
 	"github.com/xyt10/remote/internal/stream"
@@ -75,8 +76,8 @@ func New(node *mesh.Node, cfg Config) (*Host, error) {
 		return nil, err
 	}
 	h := &Host{cfg: cfg, node: node, pairing: p, conns: map[*quic.Conn]key.Public{}}
-	if cfg.FFmpeg.Path == "" {
-		cfg.FFmpeg.Path = "ffmpeg"
+	if cfg.FFmpeg.Path == "" || cfg.FFmpeg.Path == "auto" {
+		cfg.FFmpeg.Path = resolveFFmpeg(cfg.Logf)
 	}
 	if path, err := exec.LookPath(cfg.FFmpeg.Path); err == nil {
 		h.hasFF = true
@@ -100,6 +101,20 @@ func New(node *mesh.Node, cfg Config) (*Host, error) {
 	}
 	h.status.Store("idle")
 	return h, nil
+}
+
+// resolveFFmpeg picks the ffmpeg this build carries, or the one on PATH.
+func resolveFFmpeg(logf func(string, ...any)) string {
+	p, err := bundle.Path(bundle.FFmpeg)
+	if err == nil {
+		f, _ := bundle.Info(bundle.FFmpeg)
+		logf("host: using the bundled ffmpeg (%s)", f.Version)
+		return p
+	}
+	if !errors.Is(err, bundle.ErrNotBundled) {
+		logf("host: bundled ffmpeg unavailable: %v", err)
+	}
+	return "ffmpeg"
 }
 
 // PendingPINs lists PINs waiting to be entered on a client.

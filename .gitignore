@@ -1,3 +1,5 @@
 dist/
 /remote
 *.exe
+.cache/
+internal/bundle/assets/

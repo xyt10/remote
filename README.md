@@ -39,11 +39,14 @@ remote coord -listen :7470
 
 **2. 被连的电脑**
 
-需要装 [ffmpeg](https://ffmpeg.org/download.html)（放进 PATH）。没有 ffmpeg 也能跑，只是只能用 JPEG 兼容模式（macOS 除外：Mac 主机一定要装 ffmpeg，`brew install ffmpeg`）。
+发布版（`scripts/build.sh` 编出来的）已经内置了 ffmpeg 和需要的驱动安装包，什么都不用另外装。第一次在这台电脑前运行一次 `remote setup`：它会解压内置的 ffmpeg，并安装驱动（Windows 的手柄驱动、Mac 的回环声卡、Linux 的键鼠权限），过程中会弹出管理员确认。
 
 ```bash
+remote setup
 remote host -control http://<协调服务器IP>:7470 -authkey <key> -name home-pc
 ```
+
+（用 `go build` 自己编、没有内置的版本，需要自己装 [ffmpeg](https://ffmpeg.org/download.html) 并放进 PATH；没有 ffmpeg 时只能用 JPEG 兼容模式，Mac 上则完全不能抓屏。）
 
 **3. 你手边的电脑**
 
@@ -116,6 +119,7 @@ remote client -control http://<协调服务器IP>:7470 -authkey <key> -name lapt
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `-name` | 主机名 | 在网络里显示的名字 |
+| `-ffmpeg` | `auto` | `auto` 用内置的 ffmpeg，没有内置时用 PATH 里的；也可以写一个 ffmpeg 的路径 |
 | `-capture` | `auto` | `auto` 本机主屏幕；`test` 测试图案；或自定义 ffmpeg 输入参数，比如 `-capture "-f x11grab -framerate {fps} -i :1"`、Windows 上用 `-capture "-f lavfi -i ddagrab=framerate={fps},hwdownload,format=bgra"` |
 | `-encoder` | `auto` | `libx264`、`h264_nvenc`、`h264_qsv`、`h264_amf`、`h264_vaapi`、`h264_videotoolbox` |
 | `-audio` | `auto` | `auto`（抓系统正在播放的声音，见下面各平台说明）、`off`、`test`，或自定义 ffmpeg 输入参数 |
@@ -133,6 +137,10 @@ remote client -control http://<协调服务器IP>:7470 -authkey <key> -name lapt
 | `-ui` | `127.0.0.1:47989` | 本地网页地址 |
 | `-connect` | 无 | 打开后直接连这台主机 |
 | `-open` | `true` | 自动打开浏览器 |
+
+**`remote setup`**：在被控电脑上运行一次，准备主机需要的组件，见下面"内置的第三方程序"。`remote install host` 也会先做这一步。
+
+**`remote licenses`**：显示内置第三方程序的许可证和源码地址。
 
 **`remote peers -control ... -authkey ...`**：列出网络里的设备、在线状态、候选地址。它只向协调服务器查询，不加入网络，所以不会影响本机正在运行的客户端或主机；本机客户端在运行时，还会显示到每台设备走的是直连还是中继。
 
@@ -153,22 +161,22 @@ remote client -control http://<协调服务器IP>:7470 -authkey <key> -name lapt
 
 - **抓屏**：ffmpeg 6.0 以上自带 `ddagrab`（DXGI 桌面复制，Sunshine 用的也是这个），能抓全屏游戏，CPU 占用低，会自动选用；旧版 ffmpeg 用 `gdigrab`。默认都抓**主显示器**。
 - **声音**：直接用 WASAPI 回环抓"默认播放设备正在播的声音"，不用开"立体声混音"或装虚拟声卡。
-- **手柄**：安装 [ViGEmBus 驱动](https://github.com/nefarius/ViGEmBus/releases)（Sunshine 也要求装它）。客户端插上手柄后，主机会出现一个虚拟 Xbox 360 手柄。程序直接跟驱动通信，不需要额外的 DLL。
+- **手柄**：需要 [ViGEmBus 驱动](https://github.com/nefarius/ViGEmBus)（Sunshine 也要求装它）。发布版内置了它的安装程序，`remote setup` 会弹出管理员确认和安装向导。客户端插上手柄后，主机会出现一个虚拟 Xbox 360 手柄。程序直接跟驱动通信，不需要额外的 DLL。
 - **管理员窗口**：Windows 不允许普通权限的程序控制管理员窗口（任务管理器、安装程序等）。想控制它们，请用管理员身份运行主机；`remote install host` 在管理员终端里执行时，会自动用最高权限运行。
 - **高分屏**：程序按物理像素工作，缩放 150% 之类的显示器上鼠标位置也是准的。
 - **锁屏和 UAC 弹窗**：键鼠会自动切换到当前接收输入的桌面，但这需要 SYSTEM 权限，普通方式运行时锁屏界面操作不了（Sunshine 要装成系统服务也是这个原因）。
 
 ### macOS 主机
 
-- **ffmpeg 必装**：抓屏（H.264 和 JPEG 模式都是）由 ffmpeg 的 `avfoundation` 完成：`brew install ffmpeg`。
+- **ffmpeg**：抓屏（H.264 和 JPEG 模式都是）由 ffmpeg 的 `avfoundation` 完成。发布版内置；自己编的版本要 `brew install ffmpeg`。
 - **权限**：第一次运行后，到 系统设置 → 隐私与安全性，给 `remote`（或启动它的终端）打开 **屏幕录制** 和 **辅助功能**，然后重启主机。没有辅助功能权限时，系统会悄悄丢掉键鼠事件，主机日志里会有提示。
-- **声音**：macOS 没有抓系统声音的公开接口，需要装回环声卡，比如 [BlackHole](https://github.com/ExistentialAudio/BlackHole)。在"音频 MIDI 设置"里建一个"多输出设备"（扬声器 + BlackHole）并设为系统输出。主机会自动找到 BlackHole / Loopback / Soundflower 等设备。Sunshine 在 Mac 上也是这样要求的。
+- **声音**：macOS 没有抓系统声音的公开接口，需要装回环声卡 [BlackHole](https://github.com/ExistentialAudio/BlackHole)。发布版内置了它的安装包，`remote setup` 会安装（要输入登录密码），然后打开"音频 MIDI 设置"：在里面建一个"多输出设备"（扬声器 + BlackHole）并设为系统输出，这一步需要手动点。主机会自动找到 BlackHole / Loopback / Soundflower 等设备。Sunshine 在 Mac 上也是这样要求的。
 - **手柄**：macOS 不允许普通程序创建虚拟手柄（需要苹果签发的 DriverKit 驱动），所以 Mac 主机不支持手柄。Sunshine 在 Mac 上也不支持。
 - 这些功能直接调用系统框架（通过 purego），不需要 cgo，可以从任何平台交叉编译。
 
 ### Linux 主机
 
-- **uinput 权限**：运行主机的用户要能写 `/dev/uinput`，例如 `sudo setfacl -m u:$USER:rw /dev/uinput`，或者加一条 udev 规则 `KERNEL=="uinput", GROUP="input", MODE="0660"` 并把自己加进 `input` 组。
+- **uinput 权限**：运行主机的用户要能写 `/dev/uinput`。`remote setup` 会加一条 udev 规则（`TAG+="uaccess"`，让当前在本机图形界面登录的用户可用，和 Steam 的做法一样），需要 sudo 密码。也可以手动 `sudo setfacl -m u:$USER:rw /dev/uinput`。
 
 ### 开机自启
 
@@ -190,6 +198,21 @@ remote uninstall host
 - 浏览器：最新版 Chrome / Edge / Safari 都支持 WebCodecs H.264；不支持时客户端会自动退回 JPEG 模式。
 - Windows 防火墙第一次运行会弹窗，允许即可，否则只能走中继。
 
+## 内置的第三方程序
+
+`scripts/build.sh` 编每个平台时，会下载这个平台需要的程序，压缩后嵌进可执行文件（`internal/bundle`）：
+
+| 程序 | 平台 | 用途 | 许可证 | 来源 |
+|---|---|---|---|---|
+| FFmpeg（GPL 版，含 x264） | 全部 | 抓屏、编码、声音编码 | GPL v3 | Windows / Linux：[BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds)；macOS：[eugeneware/ffmpeg-static](https://github.com/eugeneware/ffmpeg-static) |
+| ViGEmBus 1.22 | Windows | 虚拟 Xbox 360 手柄驱动 | BSD 3-Clause | [nefarius/ViGEmBus](https://github.com/nefarius/ViGEmBus)（校验 SHA-256） |
+| BlackHole 2ch | macOS | 回环声卡驱动 | GPL v3 | [existential.audio](https://existential.audio/blackhole/) |
+
+- 程序因此会变大：Windows / Linux 约 60–80 MB，macOS 约 30–40 MB。第一次用到时解压到用户缓存目录（按 SHA-256 校验），以后直接用。
+- 它们都是独立的程序（ffmpeg 作为子进程调用，驱动只运行安装程序），你自己的代码不受 GPL 影响。但**分发发布版时**要附上它们的许可证（`dist/THIRD_PARTY_NOTICES-*.txt`，也可以用 `remote licenses` 查看），并按 GPL 让拿到程序的人能获得对应的 FFmpeg / BlackHole 源码。
+- 下载缓存在 `.cache/deps`，删掉它就会取最新的 ffmpeg。`BUNDLE=0 ./scripts/build.sh` 编不带内置程序的小版本；各个下载地址都可以用环境变量换掉（见 `scripts/deps.sh`）。
+- 驱动需要管理员同意才能装，所以不会在后台偷偷安装，而是在 `remote setup`（或 `remote install host`）时由坐在电脑前的人确认。
+
 ## 安全
 
 - 设备之间的内容（画面、声音、键鼠）是端到端加密的，协调服务器和中继看不到。
@@ -204,7 +227,7 @@ remote uninstall host
 ```bash
 go test ./...                 # 单元测试 + 端到端测试（装了 ffmpeg 会测 H.264 + 声音）
 go run ./cmd/remote coord ... # 本地跑
-./scripts/build.sh            # 交叉编译到 dist/
+./scripts/build.sh            # 交叉编译到 dist/，带内置的 ffmpeg 和驱动（BUNDLE=0 不带）
 ```
 
 端到端测试（`internal/e2e`）在一个进程里起协调服务器、主机、客户端，通过客户端的网页接口完整走一遍：先输错 PIN、再输对、开始串流、收视频帧和声音包、发键鼠事件并在主机侧核对。分别覆盖了 JPEG、H.264 直连、H.264 纯中继、H.264 + 10% 丢包。另有一个测试检查：取消配对会立刻断开正在进行的串流并通知网页，别的设备连上又断开不会松开正在操作的那台按住的键。
@@ -220,6 +243,7 @@ internal/mesh       节点：magicsock（选路）、中继客户端、钉死公
 internal/stream     串流协议：控制消息、视频分片 + Reed-Solomon FEC、输入事件
 internal/host       主机：ffmpeg 抓屏编码、FLV/Ogg 拆包、JPEG 兜底、配对、键鼠注入、管理页
 internal/client     客户端：会话桥接 + 网页（web/）
+internal/bundle     发布版内置的 ffmpeg / 驱动安装包，用到时解压并校验
 internal/e2e        端到端测试
 ```
 
