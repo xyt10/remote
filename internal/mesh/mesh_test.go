@@ -1,0 +1,128 @@
+package mesh
+
+import (
+	"context"
+	"io"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/xyt10/remote/internal/coord"
+)
+
+const testALPN = "remote-test"
+
+func startCoord(t *testing.T, ctx context.Context) string {
+	t.Helper()
+	srv := coord.NewServer("secret", "")
+	srv.Logf = t.Logf
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	go srv.ListenAndServe(ctx, addr, "", "")
+	for i := 0; i < 50; i++ {
+		if c, err := net.Dial("tcp", addr); err == nil {
+			c.Close()
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return "http://" + addr
+}
+
+func startNode(t *testing.T, ctx context.Context, url, name string, forceRelay bool) *Node {
+	t.Helper()
+	n, err := Start(ctx, Config{ControlURL: url, AuthKey: "secret", Name: name, StateDir: t.TempDir(), ForceRelay: forceRelay, Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func waitPeer(t *testing.T, n *Node, name string) coord.Node {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if p, ok := n.FindPeer(name); ok {
+			return p
+		}
+		select {
+		case <-n.Changes():
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	t.Fatalf("peer %s never appeared", name)
+	return coord.Node{}
+}
+
+func runEcho(t *testing.T, forceRelay bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	url := startCoord(t, ctx)
+	a := startNode(t, ctx, url, "alpha", forceRelay)
+	b := startNode(t, ctx, url, "beta", forceRelay)
+	defer a.Close()
+	defer b.Close()
+	pb := waitPeer(t, a, "beta")
+	waitPeer(t, b, "alpha")
+
+	ln, err := b.Listen(testALPN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		c, err := ln.Accept(ctx)
+		if err != nil {
+			return
+		}
+		if k, err := RemoteKey(c); err != nil || k != a.Key() {
+			t.Errorf("RemoteKey = %v, %v", k, err)
+		}
+		s, err := c.AcceptStream(ctx)
+		if err != nil {
+			return
+		}
+		io.Copy(s, s)
+	}()
+
+	c, err := a.Dial(ctx, pb.Key, testALPN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := make([]byte, 200_000)
+	for i := range msg {
+		msg[i] = byte(i)
+	}
+	go s.Write(msg)
+	got := make([]byte, len(msg))
+	if _, err := io.ReadFull(s, got); err != nil {
+		t.Fatal(err)
+	}
+	for i := range got {
+		if got[i] != msg[i] {
+			t.Fatalf("mismatch at %d", i)
+		}
+	}
+	if !forceRelay {
+		deadline := time.Now().Add(5 * time.Second)
+		for !a.Path(pb.Key).Direct && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if !a.Path(pb.Key).Direct {
+			t.Fatal("no direct path found")
+		}
+		t.Logf("path: %+v", a.Path(pb.Key))
+	} else if a.Path(pb.Key).Direct {
+		t.Fatal("direct path used despite ForceRelay")
+	}
+}
+
+func TestDirect(t *testing.T) { runEcho(t, false) }
+func TestRelay(t *testing.T)  { runEcho(t, true) }

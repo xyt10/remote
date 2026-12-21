@@ -1,0 +1,390 @@
+// Command remote is a self hosted remote desktop built from three parts,
+// following the Tailscale + Sunshine + Moonlight recipe:
+//
+//	remote coord   coordination server: node registry, NAT traversal, relay
+//	remote host    on the machine to be controlled: capture, encode, stream
+//	remote client  on the machine you sit at: view and control in a browser
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/xyt10/remote/internal/client"
+	"github.com/xyt10/remote/internal/coord"
+	"github.com/xyt10/remote/internal/host"
+	"github.com/xyt10/remote/internal/key"
+	"github.com/xyt10/remote/internal/mesh"
+)
+
+var version = "dev"
+
+const usage = `remote %s — 自托管远程桌面（组网 + 串流 + 客户端）
+
+用法:
+  remote coord  [flags]   运行协调服务器（放在一台有公网 IP 的机器上，类似 Tailscale 控制面 + DERP 中继）
+  remote host   [flags]   在被控电脑上运行：抓屏、编码、串流、注入键鼠（类似 Sunshine）
+  remote client [flags]   在你手边的电脑上运行：浏览器里看画面、操作（类似 Moonlight）
+  remote peers  [flags]   列出网络里的设备和连接路径
+  remote install host|client [flags]   设为登录后自动运行（参数同上）
+  remote uninstall host|client         取消自动运行
+  remote version
+
+每个子命令加 -h 查看参数。公共参数也可以用环境变量 REMOTE_CONTROL、REMOTE_AUTHKEY 提供。
+`
+
+func main() {
+	os.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true")
+	log.SetFlags(log.Ltime)
+	if len(os.Args) < 2 {
+		fmt.Fprintf(os.Stderr, usage, version)
+		os.Exit(2)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var err error
+	switch os.Args[1] {
+	case "coord":
+		err = runCoord(ctx, os.Args[2:])
+	case "host":
+		err = runHost(ctx, os.Args[2:])
+	case "client":
+		err = runClient(ctx, os.Args[2:])
+	case "peers":
+		err = runPeers(ctx, os.Args[2:])
+	case "install":
+		err = runInstall(os.Args[2:])
+	case "uninstall":
+		err = runUninstall(os.Args[2:])
+	case "autostart":
+		err = runAutostart(ctx, os.Args[2:])
+	case "version", "-v", "--version":
+		fmt.Println(version)
+	case "help", "-h", "--help":
+		fmt.Fprintf(os.Stdout, usage, version)
+	default:
+		fmt.Fprintf(os.Stderr, usage, version)
+		os.Exit(2)
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func defaultStateDir(role string) string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		dir = "."
+	}
+	return filepath.Join(dir, "remote", role)
+}
+
+type nodeFlags struct {
+	control, authKey, name, state string
+	port                          int
+	forceRelay                    bool
+	loss                          float64
+}
+
+func (n *nodeFlags) register(fs *flag.FlagSet, role string, port int) {
+	hn, _ := os.Hostname()
+	fs.StringVar(&n.control, "control", os.Getenv("REMOTE_CONTROL"), "协调服务器地址，如 http://1.2.3.4:7470（或 $REMOTE_CONTROL）")
+	fs.StringVar(&n.authKey, "authkey", os.Getenv("REMOTE_AUTHKEY"), "加入网络用的密钥（或 $REMOTE_AUTHKEY）")
+	fs.StringVar(&n.name, "name", hn, "本设备在网络里的名字")
+	fs.StringVar(&n.state, "state", defaultStateDir(role), "状态目录（设备密钥、配对记录）")
+	fs.IntVar(&n.port, "port", port, "本地 UDP 端口（0 = 随机）")
+	fs.BoolVar(&n.forceRelay, "force-relay", false, "调试：不打洞，只走中继")
+	fs.Float64Var(&n.loss, "debug-loss", 0, "调试：随机丢弃这个比例的收到的包（如 0.03）")
+}
+
+func (n *nodeFlags) start(ctx context.Context, isHost bool) (*mesh.Node, error) {
+	if n.control == "" || n.authKey == "" {
+		return nil, errors.New("需要 -control 和 -authkey（协调服务器启动时会打印）")
+	}
+	if !strings.Contains(n.control, "://") {
+		n.control = "http://" + n.control
+	}
+	return mesh.Start(ctx, mesh.Config{
+		ControlURL: n.control, AuthKey: n.authKey, Name: n.name, StateDir: n.state,
+		Port: n.port, Host: isHost, ForceRelay: n.forceRelay, DebugLoss: n.loss, Logf: log.Printf,
+	})
+}
+
+func runCoord(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("coord", flag.ExitOnError)
+	listen := fs.String("listen", ":7470", "监听地址（TCP: API+中继，UDP: 地址发现，同一端口号）")
+	authKey := fs.String("authkey", os.Getenv("REMOTE_AUTHKEY"), "设备加入网络需要的密钥（留空则自动生成并保存）")
+	state := fs.String("state", defaultStateDir("coord"), "状态目录")
+	cert := fs.String("tls-cert", "", "TLS 证书（推荐在公网使用）")
+	keyFile := fs.String("tls-key", "", "TLS 私钥")
+	fs.Parse(args)
+	if err := os.MkdirAll(*state, 0o700); err != nil {
+		return err
+	}
+	if *authKey == "" {
+		p := filepath.Join(*state, "authkey")
+		if b, err := os.ReadFile(p); err == nil {
+			*authKey = strings.TrimSpace(string(b))
+		} else {
+			buf := make([]byte, 16)
+			rand.Read(buf)
+			*authKey = hex.EncodeToString(buf)
+			if err := os.WriteFile(p, []byte(*authKey+"\n"), 0o600); err != nil {
+				return err
+			}
+		}
+	}
+	srv := coord.NewServer(*authKey, filepath.Join(*state, "nodes.json"))
+	if err := srv.Load(); err != nil {
+		return err
+	}
+	scheme := "http"
+	if *cert != "" {
+		scheme = "https"
+	}
+	log.Printf("coord: auth key: %s", *authKey)
+	log.Printf("coord: 让设备加入： remote host -control %s://<本机公网IP>%s -authkey %s", scheme, portOf(*listen), *authKey)
+	return srv.ListenAndServe(ctx, *listen, *cert, *keyFile)
+}
+
+func portOf(listen string) string {
+	_, p, err := net.SplitHostPort(listen)
+	if err != nil {
+		return ""
+	}
+	return ":" + p
+}
+
+type hostOpts struct {
+	nf                                     nodeFlags
+	ffmpeg, capture, encoder, audio, admin string
+	pointer                                string
+	gop                                    time.Duration
+	fec                                    int
+	noInput                                bool
+}
+
+func hostFlagSet(o *hostOpts) *flag.FlagSet {
+	fs := flag.NewFlagSet("host", flag.ExitOnError)
+	o.nf.register(fs, "host", 41641)
+	fs.StringVar(&o.ffmpeg, "ffmpeg", "ffmpeg", "ffmpeg 可执行文件")
+	fs.StringVar(&o.capture, "capture", "auto", "画面来源：auto（本机主屏幕）、test（测试图案）或自定义 ffmpeg 输入参数，可用 {fps}")
+	fs.StringVar(&o.encoder, "encoder", "auto", "H.264 编码器：auto、libx264、h264_nvenc、h264_qsv、h264_amf、h264_vaapi、h264_videotoolbox")
+	fs.DurationVar(&o.gop, "gop", 4*time.Second, "关键帧间隔（丢包时另会按需重启编码器拿关键帧）")
+	fs.StringVar(&o.audio, "audio", "auto", "声音来源：auto、off、test 或自定义 ffmpeg 输入参数")
+	fs.IntVar(&o.fec, "fec", 20, "前向纠错冗余百分比")
+	fs.StringVar(&o.admin, "admin", "127.0.0.1:47990", "本地管理页地址（显示配对 PIN），空 = 关闭")
+	fs.BoolVar(&o.noInput, "no-input", false, "只看不控：不注入键鼠")
+	fs.StringVar(&o.pointer, "pointer-region", "screen", "Windows：绝对鼠标坐标对应 screen（主屏幕，默认抓的就是它）或 desktop（自定义抓整个虚拟桌面时）")
+	return fs
+}
+
+type clientOpts struct {
+	nf          nodeFlags
+	ui, connect string
+	open        bool
+}
+
+func clientFlagSet(o *clientOpts) *flag.FlagSet {
+	fs := flag.NewFlagSet("client", flag.ExitOnError)
+	o.nf.register(fs, "client", 0)
+	fs.StringVar(&o.ui, "ui", "127.0.0.1:47989", "本地网页地址")
+	fs.BoolVar(&o.open, "open", true, "自动打开浏览器")
+	fs.StringVar(&o.connect, "connect", "", "打开后直接连接这台主机")
+	return fs
+}
+
+// flagSetFor returns a role's flags (used to validate `remote install`).
+func flagSetFor(role string) *flag.FlagSet {
+	if role == "host" {
+		fs := hostFlagSet(&hostOpts{})
+		fs.Init("host", flag.ContinueOnError)
+		return fs
+	}
+	fs := clientFlagSet(&clientOpts{})
+	fs.Init("client", flag.ContinueOnError)
+	return fs
+}
+
+func runHost(ctx context.Context, args []string) error {
+	var o hostOpts
+	hostFlagSet(&o).Parse(args)
+	nf := &o.nf
+
+	node, err := nf.start(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer node.Close()
+	h, err := host.New(node, host.Config{
+		StateDir:      nf.state,
+		FFmpeg:        host.FFmpegConfig{Path: o.ffmpeg, Capture: o.capture, Encoder: o.encoder, GOP: o.gop},
+		Audio:         o.audio,
+		FECPercent:    o.fec,
+		NoInput:       o.noInput,
+		PointerRegion: o.pointer,
+		Logf:          log.Printf,
+	})
+	if err != nil {
+		return err
+	}
+	if o.admin != "" {
+		ln, err := net.Listen("tcp", o.admin)
+		if err != nil {
+			log.Printf("host: admin page disabled: %v", err)
+		} else {
+			defer ln.Close()
+			log.Printf("host: 管理页 http://%s （配对 PIN 也会显示在这里）", ln.Addr())
+			go (&http.Server{Handler: h.AdminHandler(), ReadHeaderTimeout: 10 * time.Second}).Serve(ln)
+		}
+	}
+	return h.Serve(ctx)
+}
+
+func runClient(ctx context.Context, args []string) error {
+	var o clientOpts
+	clientFlagSet(&o).Parse(args)
+	nf := &o.nf
+
+	node, err := nf.start(ctx, false)
+	if err != nil {
+		return err
+	}
+	defer node.Close()
+	ln, err := net.Listen("tcp", o.ui)
+	if err != nil {
+		return err
+	}
+	c := client.New(node, log.Printf)
+	srv := &http.Server{Handler: c.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() { <-ctx.Done(); srv.Close() }()
+	url := "http://" + ln.Addr().String() + "/"
+	if o.connect != "" {
+		url += "?connect=" + o.connect
+	}
+	log.Printf("client: 打开 %s", url)
+	if o.open {
+		go func() {
+			node.WaitNetMap(ctx)
+			openBrowser(url)
+		}()
+	}
+	err = srv.Serve(ln)
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+// runPeers lists the network. It only reads from the coordinator (it does
+// not join the network, so it cannot disturb a client or host running on
+// this machine) and, if a local client is running, adds its path to each
+// peer.
+func runPeers(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("peers", flag.ExitOnError)
+	control := fs.String("control", os.Getenv("REMOTE_CONTROL"), "协调服务器地址（或 $REMOTE_CONTROL）")
+	authKey := fs.String("authkey", os.Getenv("REMOTE_AUTHKEY"), "加入网络用的密钥（或 $REMOTE_AUTHKEY）")
+	ui := fs.String("ui", "127.0.0.1:47989", "本机客户端的网页地址（在运行时显示连接路径）")
+	fs.Parse(args)
+	if *control == "" || *authKey == "" {
+		return errors.New("需要 -control 和 -authkey（协调服务器启动时会打印）")
+	}
+	if !strings.Contains(*control, "://") {
+		*control = "http://" + *control
+	}
+	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(rctx, http.MethodGet, strings.TrimRight(*control, "/")+"/api/nodes", nil)
+	req.Header.Set("Authorization", "Bearer "+*authKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("coordinator: %s", resp.Status)
+	}
+	var nodes []coord.Node
+	if err := json.NewDecoder(resp.Body).Decode(&nodes); err != nil {
+		return err
+	}
+	paths := localPaths(ctx, *ui)
+	tw := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintf(tw, "NAME\tIP\tOS\tROLE\tSTATUS\tPATH\tENDPOINTS\n")
+	for _, p := range nodes {
+		role, status, path := "client", "离线", "-"
+		if p.Host {
+			role = "host"
+		}
+		if p.Online {
+			status = "在线"
+		}
+		if pi, ok := paths[p.Key]; ok {
+			path = pi
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.IP, p.OS, role, status, path, strings.Join(p.Endpoints, " "))
+	}
+	return tw.Flush()
+}
+
+// localPaths asks a client running on this machine how it reaches each peer.
+func localPaths(ctx context.Context, ui string) map[key.Public]string {
+	out := map[key.Public]string{}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+ui+"/api/peers", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return out
+	}
+	defer resp.Body.Close()
+	var data struct {
+		Self  coord.Node `json:"self"`
+		Peers []struct {
+			Key  key.Public    `json:"key"`
+			Path mesh.PathInfo `json:"path"`
+		} `json:"peers"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&data) != nil {
+		return out
+	}
+	out[data.Self.Key] = "本机"
+	for _, p := range data.Peers {
+		if p.Path.Direct {
+			out[p.Key] = fmt.Sprintf("直连 %s %v", p.Path.Endpoint, p.Path.Latency.Round(time.Millisecond))
+		} else {
+			out[p.Key] = "中继"
+		}
+	}
+	return out
+}
+
+func openBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	case "darwin":
+		cmd = exec.Command("open", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	cmd.Start()
+}

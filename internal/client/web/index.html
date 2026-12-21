@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Remote</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="home">
+  <header class="top">
+    <div class="brand"><span class="mark" aria-hidden="true"></span>Remote</div>
+    <div class="self" id="self">正在加入网络…</div>
+  </header>
+
+  <section class="hosts-wrap">
+    <h2>主机</h2>
+    <div id="hosts" class="hosts"></div>
+    <p class="empty" id="empty" hidden>网络里还没有主机。在要被连接的电脑上运行 <code>remote host</code>。</p>
+  </section>
+
+  <section class="settings">
+    <h2>串流设置</h2>
+    <div class="grid">
+      <label>分辨率
+        <select id="res">
+          <option value="0x0">主机原生</option>
+          <option value="3840x2160">3840 × 2160</option>
+          <option value="2560x1440">2560 × 1440</option>
+          <option value="1920x1080">1920 × 1080</option>
+          <option value="1280x720">1280 × 720</option>
+        </select>
+      </label>
+      <label>帧率
+        <select id="fps"><option>30</option><option>60</option><option>90</option><option>120</option></select>
+      </label>
+      <label>码率 <output id="bitrateOut"></output>
+        <input id="bitrate" type="range" min="2" max="100" step="1">
+      </label>
+      <label>编码
+        <select id="codec"><option value="h264">H.264（推荐）</option><option value="jpeg">JPEG（兼容模式）</option></select>
+      </label>
+      <label class="check"><input id="audio" type="checkbox"> 串流声音</label>
+      <label class="check"><input id="relmouse" type="checkbox"> 游戏鼠标模式（锁定指针）</label>
+    </div>
+  </section>
+
+  <footer class="hint">串流中快捷键：<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+
+    <kbd>Q</kbd> 断开 · <kbd>S</kbd> 统计 · <kbd>M</kbd> 鼠标模式 · <kbd>X</kbd> 全屏</footer>
+</main>
+
+<div id="stream" hidden>
+  <canvas id="screen"></canvas>
+  <div class="bar" id="bar">
+    <span id="streamName"></span>
+    <span class="spacer"></span>
+    <button id="btnMouse" title="Ctrl+Alt+Shift+M">鼠标：绝对</button>
+    <button id="btnStats" title="Ctrl+Alt+Shift+S">统计</button>
+    <button id="btnFull" title="Ctrl+Alt+Shift+X">全屏</button>
+    <button id="btnQuit" class="danger" title="Ctrl+Alt+Shift+Q">断开</button>
+  </div>
+  <div class="stats" id="stats" hidden></div>
+  <div class="status" id="status"></div>
+</div>
+
+<dialog id="pinDialog">
+  <form method="dialog" id="pinForm">
+    <h3>与 <span id="pinHost"></span> 配对</h3>
+    <p>主机上会显示一个 4 位 PIN（主机终端日志，或主机的管理页 <code>http://127.0.0.1:47990</code>）。在这里输入它：</p>
+    <input id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}" required>
+    <p class="err" id="pinErr"></p>
+    <div class="actions">
+      <button type="button" id="pinCancel">取消</button>
+      <button type="button" id="pinNew">换一个 PIN</button>
+      <button type="submit" class="primary">配对</button>
+    </div>
+  </form>
+</dialog>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
