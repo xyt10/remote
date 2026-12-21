@@ -152,6 +152,7 @@ type linuxInjector struct {
 	pads    [4]*uinputDev
 	lastAbs bool
 	held    heldTracker
+	btnDev  map[uint16]*uinputDev // device each held button went down on
 	warnPad bool
 	scroll  scrollAccum
 }
@@ -173,7 +174,7 @@ func newInjector(opts InjectorOptions) Injector {
 	if err != nil {
 		logf("host: absolute pointer unavailable: %v", err)
 	}
-	return &linuxInjector{logf: logf, kbd: kbd, abs: abs, held: heldTracker{}}
+	return &linuxInjector{logf: logf, kbd: kbd, abs: abs, held: heldTracker{}, btnDev: map[uint16]*uinputDev{}}
 }
 
 func (l *linuxInjector) pointer() *uinputDev {
@@ -208,7 +209,16 @@ func (l *linuxInjector) Inject(e *stream.InputEvent) {
 		}
 		code := mouseButtons[e.Button]
 		l.held.set(code, e.Down)
-		l.pointer().emit([3]int32{evKey, int32(code), b2i(e.Down)})
+		// Release on the device that saw the press, even if the pointer
+		// mode changed in between, or the button stays down there.
+		dev := l.pointer()
+		if e.Down {
+			l.btnDev[code] = dev
+		} else if d := l.btnDev[code]; d != nil {
+			dev = d
+			delete(l.btnDev, code)
+		}
+		dev.emit([3]int32{evKey, int32(code), b2i(e.Down)})
 	case stream.InputScroll:
 		sx, sy := l.scroll.add(e.X, e.Y, 120)
 		var ev [][3]int32
@@ -304,6 +314,7 @@ func (l *linuxInjector) ReleaseAll() {
 		}
 	}
 	clear(l.held)
+	clear(l.btnDev)
 	for i, p := range l.pads {
 		if p != nil {
 			p.close()

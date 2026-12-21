@@ -3,6 +3,9 @@ import { KEYMAP } from './keymap.js';
 const $ = (s) => document.querySelector(s);
 const KIND_VIDEO = 1, KIND_AUDIO = 2;
 const EV = { KEY: 1, REL: 2, ABS: 3, BTN: 4, SCROLL: 5, PAD: 6, PADOFF: 7 };
+// macOS browsers report Caps Lock as keydown when it turns on and keyup when
+// it turns off; the host expects one press per toggle.
+const MAC_CLIENT = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
 // ---------- settings ----------
 const defaults = { res: '1920x1080', fps: '60', bitrate: 20, codec: 'h264', audio: true, relmouse: false };
@@ -192,6 +195,7 @@ class Session {
     if (down) this.held.add(code); else this.held.delete(code);
     this.ev(EV.KEY, (d) => { d.setUint16(0, code); d.setUint8(2, down ? 1 : 0); }, 3);
   }
+  tap(code) { this.key(code, true); this.key(code, false); }
   button(btn, down) {
     if (down) this.btns.add(btn); else this.btns.delete(btn);
     this.ev(EV.BTN, (d) => { d.setUint8(0, btn); d.setUint8(1, down ? 1 : 0); }, 2);
@@ -219,11 +223,13 @@ class Session {
       if (pinDialog.isOpen()) return;
       if (e.ctrlKey && e.altKey && e.shiftKey && this.hotkey(e.code)) { e.preventDefault(); return; }
       const code = KEYMAP[e.code];
+      if (code === 58 && MAC_CLIENT) { e.preventDefault(); this.tap(58); return; }
       if (code) { e.preventDefault(); if (!e.repeat || this.held.has(code)) this.key(code, true); }
     });
     on(window, 'keyup', (e) => {
       if (pinDialog.isOpen()) return;
       const code = KEYMAP[e.code];
+      if (code === 58 && MAC_CLIENT) { e.preventDefault(); this.tap(58); return; }
       if (code) { e.preventDefault(); if (this.held.has(code)) this.key(code, false); }
     });
     on(window, 'blur', () => this.releaseAll());
@@ -477,7 +483,7 @@ $('#pinForm').onsubmit = (e) => {
   e.preventDefault();
   pinDialog.sess?.send({ type: 'pin', pin: $('#pin').value });
 };
-$('#pinNew').onclick = () => { pinDialog.sess?.send({ type: 'repin' }); $('#pinErr').textContent = '已请求新的 PIN，请看主机。'; };
+$('#pinNew').onclick = () => { pinDialog.sess?.send({ type: 'repin' }); $('#pinErr').textContent = '已请求 PIN，请看主机屏幕（30 秒内重复请求显示的是同一个 PIN）。'; };
 $('#pinCancel').onclick = () => { pinDialog.close(); pinDialog.sess?.stop(); };
 $('#pinDialog').addEventListener('cancel', (e) => { e.preventDefault(); pinDialog.sess?.stop(); pinDialog.close(); });
 

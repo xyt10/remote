@@ -4,6 +4,7 @@ package host
 
 import (
 	"runtime"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -102,6 +103,8 @@ type windowsInjector struct {
 	logf    func(string, ...any)
 	region  string
 	jobs    chan func()
+	quit    chan struct{}
+	once    sync.Once
 	desktop uintptr
 
 	// Owned by the injection thread.
@@ -113,7 +116,7 @@ type windowsInjector struct {
 }
 
 func newInjector(opts InjectorOptions) Injector {
-	w := &windowsInjector{logf: opts.Logf, region: opts.PointerRegion, jobs: make(chan func(), 1024), held: heldTracker{}}
+	w := &windowsInjector{logf: opts.Logf, region: opts.PointerRegion, jobs: make(chan func(), 1024), quit: make(chan struct{}), held: heldTracker{}}
 	go w.loop()
 	return w
 }
@@ -121,8 +124,40 @@ func newInjector(opts InjectorOptions) Injector {
 func (w *windowsInjector) loop() {
 	runtime.LockOSThread() // SetThreadDesktop is per thread
 	w.attachInputDesktop()
-	for job := range w.jobs {
-		job()
+	defer func() {
+		if w.desktop != 0 {
+			procCloseDesktop.Call(w.desktop)
+		}
+	}()
+	for {
+		select {
+		case job := <-w.jobs:
+			job()
+		case <-w.quit:
+			return
+		}
+	}
+}
+
+// do runs job on the injection thread; false once the injector is closed.
+func (w *windowsInjector) do(job func()) bool {
+	select {
+	case w.jobs <- job:
+		return true
+	case <-w.quit:
+		return false
+	}
+}
+
+// wait runs job on the injection thread and waits for it.
+func (w *windowsInjector) wait(job func()) {
+	done := make(chan struct{})
+	if !w.do(func() { job(); close(done) }) {
+		return
+	}
+	select {
+	case <-done:
+	case <-w.quit:
 	}
 }
 
@@ -168,6 +203,8 @@ func (w *windowsInjector) key(code uint16, down bool) {
 	switch {
 	case code == 119: // Pause has no simple scan code
 		k.vk = 0x13
+	case code == 69: // Num Lock: plain 0x45 is Pause to SendInput
+		k.scan, k.flags = 0x45, keyScancode|keyExtended
 	case code >= 1 && code <= 88:
 		k.scan, k.flags = code, keyScancode
 	case code >= 183 && code <= 194: // F13..F24
@@ -202,7 +239,7 @@ func (w *windowsInjector) absolute(x, y int32) (int32, int32) {
 
 func (w *windowsInjector) Inject(ev *stream.InputEvent) {
 	e := *ev
-	w.jobs <- func() { w.inject(&e) }
+	w.do(func() { w.inject(&e) })
 }
 
 func (w *windowsInjector) inject(e *stream.InputEvent) {
@@ -319,20 +356,15 @@ func (w *windowsInjector) releaseAll() {
 }
 
 // ReleaseAll waits until everything is released.
-func (w *windowsInjector) ReleaseAll() {
-	done := make(chan struct{})
-	w.jobs <- func() { w.releaseAll(); close(done) }
-	<-done
-}
+func (w *windowsInjector) ReleaseAll() { w.wait(w.releaseAll) }
 
 func (w *windowsInjector) Close() {
-	w.ReleaseAll()
-	done := make(chan struct{})
-	w.jobs <- func() {
+	w.wait(func() {
+		w.releaseAll()
 		if w.bus != nil {
 			w.bus.close()
+			w.bus = nil
 		}
-		close(done)
-	}
-	<-done
+	})
+	w.once.Do(func() { close(w.quit) })
 }

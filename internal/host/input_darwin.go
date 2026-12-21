@@ -31,6 +31,7 @@ const (
 	cgOtherMouseDown    = 25
 	cgOtherMouseUp      = 26
 	cgOtherMouseDragged = 27
+	cgFlagsChanged      = 12
 
 	cgFieldClickState = 1
 	cgFieldDeltaX     = 4
@@ -61,9 +62,22 @@ var macKeys = map[uint16]uint16{
 	79: 0x53, 80: 0x54, 81: 0x55, 82: 0x52, 83: 0x41,
 	86: 0x0A, 87: 0x67, 88: 0x6F, 89: 0x5E, 96: 0x4C, 97: 0x3E, 98: 0x4B, 100: 0x3D,
 	102: 0x73, 103: 0x7E, 104: 0x74, 105: 0x7B, 106: 0x7C, 107: 0x77, 108: 0x7D, 109: 0x79,
-	110: 0x72, 111: 0x75, 113: 0x4A, 114: 0x49, 115: 0x48, 117: 0x51, 121: 0x5F,
+	110: 0x72, 111: 0x75, 117: 0x51, 121: 0x5F,
 	122: 0x68, 123: 0x66, 124: 0x5D, 125: 0x37, 126: 0x36,
 	183: 0x69, 184: 0x6B, 185: 0x71, 186: 0x6A, 187: 0x40, 188: 0x4F, 189: 0x50, 190: 0x5A,
+}
+
+// Media keys (evdev) -> NX_KEYTYPE_*: these are not key codes on macOS.
+var macMediaKeys = map[uint16]int64{
+	113: 7,  // mute
+	114: 1,  // volume down
+	115: 0,  // volume up
+	163: 17, // next
+	164: 16, // play/pause
+	165: 18, // previous
+	166: 16, // stop: macOS has none, play/pause is closest
+	224: 3,  // brightness down
+	225: 2,  // brightness up
 }
 
 // Modifier keys (evdev) and the event flag each one holds down.
@@ -86,6 +100,7 @@ type macInjector struct {
 	clicks    int64
 	warnPad   bool
 	warnAX    time.Time
+	warnMedia bool
 	scroll    scrollAccum
 }
 
@@ -129,23 +144,41 @@ func (m *macInjector) flags() uint64 {
 }
 
 func (m *macInjector) key(code uint16, down bool) {
+	if t, ok := macMediaKeys[code]; ok {
+		if err := postMediaKey(t, down); err != nil && !m.warnMedia {
+			m.warnMedia = true
+			m.logf("host: media keys unavailable: %v", err)
+		}
+		return
+	}
 	vk, ok := macKeys[code]
 	if !ok {
 		return
 	}
-	if _, isMod := modFlags[code]; isMod {
+	_, isMod := modFlags[code]
+	if isMod {
 		if down {
 			m.mods[code] = true
 		} else {
 			delete(m.mods, code)
 		}
 	}
-	if code == 58 && down {
+	if code == 58 {
+		// Caps Lock is a toggle: one flags change per press.
+		if !down {
+			return
+		}
 		m.capsOn = !m.capsOn
+		isMod = true
 	}
 	ev := cgEventCreateKeyboardEvent(m.src, vk, down)
 	if ev == 0 {
 		return
+	}
+	if isMod {
+		// A real keyboard reports modifiers as flag changes, not key
+		// presses; apps that watch modifiers (and Cmd+Tab) need that.
+		cgEventSetType(ev, cgFlagsChanged)
 	}
 	cgEventSetFlags(ev, m.flags())
 	m.post(ev)
