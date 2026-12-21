@@ -25,6 +25,28 @@
                           登记 / 网络图 / 地址发现 / 中继
 ```
 
+## 获取程序
+
+**下载**：每次推送后 GitHub Actions 都会编出 6 个平台带内置程序的发布版。到仓库的 Actions → CI → 最近一次成功的运行 → Artifacts 里下载 `remote-binaries`（需要登录 GitHub，保留 14 天），解压后按系统挑一个，改名成 `remote`（Windows 是 `remote.exe`）放进 PATH：
+
+| 文件 | 系统 |
+|---|---|
+| `remote-windows-amd64.exe` / `remote-windows-arm64.exe` | Windows 10 / 11 |
+| `remote-darwin-arm64` / `remote-darwin-amd64` | Apple 芯片 / Intel 的 Mac |
+| `remote-linux-amd64` / `remote-linux-arm64` | Linux |
+
+**自己编**：需要 Go 1.24+、bash、curl、tar（带 xz）、unzip、gzip，然后 `./scripts/build.sh`，结果在 `dist/`。
+
+**第一次运行被系统拦住**（程序没有代码签名）：
+
+- **macOS**：终端里先去掉"从网上下载"的标记并加上执行权限，否则会提示"无法打开，因为无法验证开发者"：
+  ```bash
+  chmod +x remote-darwin-arm64
+  xattr -d com.apple.quarantine remote-darwin-arm64
+  ```
+- **Windows**：SmartScreen 弹出"Windows 已保护你的电脑"时，点"更多信息"→"仍要运行"。第一次联网时防火墙会询问，要允许（至少"专用网络"），否则只能走中继。
+- **Linux**：`chmod +x remote-linux-amd64`。
+
 ## 快速开始
 
 需要一台**两边都能访问到的机器**跑协调服务器（一台便宜的云服务器即可；如果两台电脑在同一个局域网，随便哪台都行）。
@@ -186,14 +208,23 @@ remote client -control http://<协调服务器IP>:7470 -authkey <key> -name lapt
 - **抓屏**：ffmpeg 6.0 以上自带 `ddagrab`（DXGI 桌面复制，Sunshine 用的也是这个），能抓全屏游戏，CPU 占用低，会自动选用；旧版 ffmpeg 用 `gdigrab`。默认抓**主显示器**，多块屏可以在串流页面里切换。
 - **声音**：直接用 WASAPI 回环抓"默认播放设备正在播的声音"，不用开"立体声混音"或装虚拟声卡。
 - **手柄**：需要 [ViGEmBus 驱动](https://github.com/nefarius/ViGEmBus)（Sunshine 也要求装它）。发布版内置了它的安装程序，`remote setup` 会弹出管理员确认和安装向导。客户端插上手柄后，主机会出现一个虚拟 Xbox 360 手柄。程序直接跟驱动通信，不需要额外的 DLL。
-- **管理员窗口**：Windows 不允许普通权限的程序控制管理员窗口（任务管理器、安装程序等）。想控制它们，请用管理员身份运行主机；`remote install host` 在管理员终端里执行时，会自动用最高权限运行。
+- **权限和运行方式**：主机以**当前登录用户**的身份运行（`remote install host` 装的是"登录时运行"的计划任务，不是系统服务）。这意味着：
+  - **管理员窗口**：Windows 不允许普通权限的程序操作管理员窗口（任务管理器、安装程序、注册表编辑器等）。想操作它们，要用管理员身份运行主机：在"以管理员身份运行"的终端里执行 `remote install host ...`，计划任务就会以最高权限启动（不会每次登录都弹 UAC）。
+  - **UAC 提示**：默认 UAC 的"是/否"对话框显示在单独的**安全桌面**上，远程既看不到也点不了，画面会像卡住一样，要在主机前点掉。如果主机已经用管理员身份运行，又经常要远程确认 UAC，可以把 UAC 提示改到普通桌面显示（会降低一点安全性）：`secpol.msc` → 本地策略 → 安全选项 →"用户帐户控制: 提示提升时切换到安全桌面"设为"已禁用"（家庭版没有 secpol，可设注册表 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System` 的 `PromptOnSecureDesktop` 为 0）。
+  - **登录界面 / 锁屏**：Windows 的登录界面只有以 SYSTEM 身份运行的系统服务才能抓屏和操作（Sunshine 装成系统服务就是为了这个）。本程序目前不支持系统服务方式，所以**主机需要保持登录状态**：远程"锁定主机屏幕"之后就没法远程解锁了（页面上会先确认）；重启后也要有人登录一次，或者设置自动登录（`netplwiz` 里取消"要使用本计算机，用户必须输入用户名和密码"）。
 - **高分屏**：程序按物理像素工作，缩放 150% 之类的显示器上鼠标位置也是准的。
-- **锁屏和 UAC 弹窗**：键鼠会自动切换到当前接收输入的桌面，但这需要 SYSTEM 权限，普通方式运行时锁屏界面操作不了（Sunshine 要装成系统服务也是这个原因）。
 
 ### macOS 主机
 
 - **ffmpeg**：抓屏（H.264 和 JPEG 模式都是）由 ffmpeg 的 `avfoundation` 完成。发布版内置；自己编的版本要 `brew install ffmpeg`。
-- **权限**：第一次运行后，到 系统设置 → 隐私与安全性，给 `remote`（或启动它的终端）打开 **屏幕录制** 和 **辅助功能**，然后重启主机。没有辅助功能权限时，系统会悄悄丢掉键鼠事件，主机日志里会有提示。
+- **权限**：主机需要两项隐私权限，`remote setup` 会直接打开这两个设置页：
+  - **屏幕录制**（系统设置 → 隐私与安全性 → 屏幕与系统录音）：没有它只能抓到桌面壁纸、看不到窗口内容。
+  - **辅助功能**（系统设置 → 隐私与安全性 → 辅助功能）：没有它系统会悄悄丢掉键鼠事件（主机日志里会有提示），快捷键菜单里的"锁定主机屏幕"、媒体键也靠它。
+  - 授权给谁：在终端里手动运行时，授权给**终端**（Terminal / iTerm）；用 `remote install host` 开机自启时没有终端，要授权给 **`remote` 程序本身**——在设置页里点"+"，按 `⌘⇧G` 输入程序的完整路径添加。授权后要重启主机（`remote uninstall host && remote install host ...`，或注销再登录）。
+  - **替换成新版本后要重新授权**：程序没有签名，系统按文件识别它，换了文件就要在两个列表里把旧条目删掉、重新添加。
+  - macOS 15 起，系统会定期（约每月）再问一次是否继续允许屏幕录制，需要在主机前点"允许"。
+  - 如果弹出"允许查找本地网络上的设备"，请允许，否则同一局域网里的直连会失败，只能走中继。
+- **锁屏**：锁定后能不能远程解锁取决于系统版本（锁屏界面上抓屏和输入可能被系统拦住），不确定时别远程锁定。
 - **声音**：macOS 没有抓系统声音的公开接口，需要装回环声卡 [BlackHole](https://github.com/ExistentialAudio/BlackHole)。发布版内置了它的安装包，`remote setup` 会安装（要输入登录密码），然后打开"音频 MIDI 设置"：在里面建一个"多输出设备"（扬声器 + BlackHole）并设为系统输出，这一步需要手动点。主机会自动找到 BlackHole / Loopback / Soundflower 等设备。Sunshine 在 Mac 上也是这样要求的。
 - **手柄**：macOS 不允许普通程序创建虚拟手柄（需要苹果签发的 DriverKit 驱动），所以 Mac 主机不支持手柄。Sunshine 在 Mac 上也不支持。
 - 这些功能直接调用系统框架（通过 purego），不需要 cgo，可以从任何平台交叉编译。
@@ -219,10 +250,13 @@ remote uninstall host
 
 `remote install client ...` 也可以用，自启时默认不弹浏览器。
 
+自启的主机在**用户登录后**才运行（Windows 计划任务、macOS LaunchAgent、Linux 图形会话里的用户服务都是这样），所以重启后要有人登录一次，或者打开系统的自动登录。
+
 ### 其他
 
 - 浏览器：最新版 Chrome / Edge / Safari 都支持 WebCodecs H.264；不支持时客户端会自动退回 JPEG 模式。
 - Windows 防火墙第一次运行会弹窗，允许即可，否则只能走中继。
+- 更新版本：停掉旧的（`remote uninstall host`，或关掉运行中的窗口），替换文件，再 `remote install host ...`。macOS 换文件后要重新授权，见上面。
 
 ## 内置的第三方程序
 

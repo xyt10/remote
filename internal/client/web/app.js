@@ -612,7 +612,17 @@ function buildKeysMenu(s, os, canLock) {
   if (canLock) {
     const b = document.createElement('button');
     b.innerHTML = '<span>锁定主机屏幕</span><kbd>🔒</kbd>';
-    b.onclick = () => { s.send({ type: 'action', action: 'lock' }); toggleKeysMenu(false); toast('已请求锁定主机屏幕'); };
+    b.onclick = () => {
+      toggleKeysMenu(false);
+      // Unlocking needs the login screen, which a host running as a normal
+      // user cannot see or control on Windows.
+      const warn = os === 'windows'
+        ? '锁定后无法远程解锁：Windows 的登录界面只有以系统服务运行的程序才能看到和操作。确定锁定吗？'
+        : '锁定后可能无法远程解锁（取决于主机系统能否在锁屏时抓屏和输入）。确定锁定吗？';
+      if (!confirm(warn)) { s.canvas.focus(); return; }
+      s.send({ type: 'action', action: 'lock' });
+      toast('已请求锁定主机屏幕');
+    };
     items.push(b);
   }
   const t = document.createElement('button');
