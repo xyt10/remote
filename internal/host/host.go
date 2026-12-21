@@ -201,6 +201,9 @@ func (h *Host) features() []string {
 	if canLock {
 		f = append(f, stream.FeatureLock)
 	}
+	if !h.cfg.NoInput && canTypeText() {
+		f = append(f, stream.FeatureText)
+	}
 	return f
 }
 

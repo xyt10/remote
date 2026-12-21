@@ -375,3 +375,6 @@ func (w *windowsInjector) Close() {
 	})
 	w.once.Do(func() { close(w.quit) })
 }
+
+// canTypeText tells whether InputText events can be injected here.
+func canTypeText() bool { return true }

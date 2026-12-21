@@ -175,17 +175,25 @@ func cleanName(name string) (string, error) {
 	return name, nil
 }
 
-// uniquePath returns dir/name, or "name (2).ext" ... if that exists.
-func uniquePath(dir, name string) string {
-	p := filepath.Join(dir, name)
+// reservePath claims dir/name, or "name (2).ext" ... if that is taken, by
+// creating an empty placeholder: two uploads of the same name at once can
+// never pick the same file, and nothing that exists is overwritten.
+func reservePath(dir, name string) (string, error) {
 	ext := filepath.Ext(name)
 	base := strings.TrimSuffix(name, ext)
-	for i := 2; ; i++ {
-		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
-			return p
+	p := filepath.Join(dir, name)
+	for i := 2; i < 10000; i++ {
+		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err == nil {
+			f.Close()
+			return p, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", err
 		}
 		p = filepath.Join(dir, fmt.Sprintf("%s (%d)%s", base, i, ext))
 	}
+	return "", errors.New("too many files with this name")
 }
 
 func (h *Host) filePut(s *quic.Stream, from, dir, name string, size int64) error {
@@ -218,8 +226,12 @@ func (h *Host) filePut(s *quic.Stream, from, dir, name string, size int64) error
 		}
 		return err
 	}
-	dst := uniquePath(dir, name)
-	if err := os.Rename(tmp.Name(), dst); err != nil {
+	dst, err := reservePath(dir, name)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), dst); err != nil { // replaces our placeholder
+		os.Remove(dst)
 		return err
 	}
 	h.cfg.Logf("host: %s uploaded %s (%s in %s)", from, dst, humanSize(size), time.Since(start).Round(time.Millisecond))

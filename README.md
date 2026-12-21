@@ -232,6 +232,7 @@ remote client -control http://<协调服务器IP>:7470 -authkey <key> -name lapt
 ### Linux 主机
 
 - **剪贴板**：需要装 `xclip` 或 `xsel`（X11），或 `wl-clipboard`（Wayland），比如 `sudo apt install xclip`。
+- **输入文本**（快捷键菜单里）：需要装 `xdotool`；没装时菜单里不显示这一项。
 - **多显示器**：默认像以前一样抓整个 X 屏幕（所有显示器拼在一起），也可以在串流页面里只看其中一块。
 - **uinput 权限**：运行主机的用户要能写 `/dev/uinput`。`remote setup` 会加一条 udev 规则（`TAG+="uaccess"`，让当前在本机图形界面登录的用户可用，和 Steam 的做法一样），需要 sudo 密码。也可以手动 `sudo setfacl -m u:$USER:rw /dev/uinput`。
 

@@ -301,3 +301,34 @@ func testLogf(t *testing.T) func(string, ...any) {
 		}
 	}
 }
+
+// Uploads of the same name at the same moment must all be kept.
+func TestReservePathConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	const n = 20
+	paths := make(chan string, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p, err := reservePath(dir, "a.txt")
+			if err != nil {
+				t.Error(err)
+			}
+			paths <- p
+		}()
+	}
+	wg.Wait()
+	close(paths)
+	seen := map[string]bool{}
+	for p := range paths {
+		if seen[p] {
+			t.Fatalf("%s handed out twice", p)
+		}
+		seen[p] = true
+	}
+	if !seen[filepath.Join(dir, "a.txt")] || !seen[filepath.Join(dir, "a (20).txt")] {
+		t.Fatalf("names: %v", seen)
+	}
+}

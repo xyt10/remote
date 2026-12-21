@@ -146,16 +146,17 @@ func (d *uinputDev) close() {
 type linuxInjector struct {
 	logf func(string, ...any)
 
-	mu      sync.Mutex
-	kbd     *uinputDev // keyboard + relative mouse
-	abs     *uinputDev // absolute pointer (like a VM "tablet")
-	pads    [4]*uinputDev
-	lastAbs bool
-	held    heldTracker
-	btnDev  map[uint16]*uinputDev // device each held button went down on
-	disp    *display              // monitor the absolute pointer is aimed at (nil: whole screen)
-	warnPad bool
-	scroll  scrollAccum
+	mu       sync.Mutex
+	kbd      *uinputDev // keyboard + relative mouse
+	abs      *uinputDev // absolute pointer (like a VM "tablet")
+	pads     [4]*uinputDev
+	lastAbs  bool
+	held     heldTracker
+	btnDev   map[uint16]*uinputDev // device each held button went down on
+	disp     *display              // monitor the absolute pointer is aimed at (nil: whole screen)
+	warnPad  bool
+	warnText bool
+	scroll   scrollAccum
 }
 
 func newInjector(opts InjectorOptions) Injector {
@@ -262,8 +263,17 @@ func (l *linuxInjector) Inject(e *stream.InputEvent) {
 	case stream.InputText:
 		if p, err := exec.LookPath("xdotool"); err == nil {
 			exec.Command(p, "type", "--delay", "0", "--", e.Text).Start()
+		} else if !l.warnText {
+			l.warnText = true
+			l.logf("host: typing text needs xdotool (e.g. sudo apt install xdotool)")
 		}
 	}
+}
+
+// canTypeText tells whether InputText events can be injected here.
+func canTypeText() bool {
+	_, err := exec.LookPath("xdotool")
+	return err == nil
 }
 
 var padButtons = []struct {

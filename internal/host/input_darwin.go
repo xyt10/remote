@@ -358,3 +358,6 @@ func (m *macInjector) Close() {
 		cfRelease(m.src)
 	}
 }
+
+// canTypeText tells whether InputText events can be injected here.
+func canTypeText() bool { return true }

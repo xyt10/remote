@@ -97,6 +97,7 @@ const (
 	FeatureClipboard = "clipboard"
 	FeatureFiles     = "files"
 	FeatureLock      = "lock"
+	FeatureText      = "text" // InputText events are typed on the host
 )
 
 // VideoParams are the stream settings the client asks for.

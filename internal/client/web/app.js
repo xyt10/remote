@@ -3,8 +3,9 @@ import { KEYMAP } from './keymap.js';
 const $ = (s) => document.querySelector(s);
 const KIND_VIDEO = 1, KIND_AUDIO = 2;
 const EV = { KEY: 1, REL: 2, ABS: 3, BTN: 4, SCROLL: 5, PAD: 6, PADOFF: 7, TEXT: 8 };
-// macOS browsers report Caps Lock as keydown when it turns on and keyup when
-// it turns off; the host expects one press per toggle.
+// macOS browsers report Caps Lock oddly (some send keydown when it turns on
+// and keyup when it turns off, some both on every press). The host expects
+// one press per toggle, so the page follows the Caps Lock state instead.
 const MAC_CLIENT = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
 // ---------- settings ----------
@@ -163,7 +164,7 @@ class Session {
       new Option(`显示器 ${i + 1}：${d.w}×${d.h}${d.primary ? '（主）' : ''}`, i + 1)));
     sel.value = m.display > 0 && m.display <= ds.length ? m.display : 0;
     sel.onchange = () => this.switchDisplay(+sel.value);
-    buildKeysMenu(this, peerOS[this.host], this.features.has('lock'));
+    buildKeysMenu(this, peerOS[this.host], this.features.has('lock'), this.features.has('text'));
     $('#btnClip').hidden = !this.features.has('clipboard');
     $('#btnFiles').hidden = !this.features.has('files');
     if (this.features.has('clipboard')) this.startClipboard();
@@ -267,6 +268,11 @@ class Session {
     this.ev(EV.KEY, (d) => { d.setUint16(0, code); d.setUint8(2, down ? 1 : 0); }, 3);
   }
   tap(code) { this.key(code, true); this.key(code, false); }
+  // syncCaps presses Caps Lock on the host when the local state changed.
+  syncCaps(e) {
+    const on = e.getModifierState('CapsLock');
+    if (on !== (this.capsSent || false)) { this.capsSent = on; this.tap(58); }
+  }
   // combo presses keys in order and releases them in reverse.
   combo(codes) {
     this.releaseAll();
@@ -316,13 +322,13 @@ class Session {
       if (modalOpen()) return;
       if (e.ctrlKey && e.altKey && e.shiftKey && this.hotkey(e.code)) { e.preventDefault(); return; }
       const code = KEYMAP[e.code];
-      if (code === 58 && MAC_CLIENT) { e.preventDefault(); this.tap(58); return; }
+      if (code === 58 && MAC_CLIENT) { e.preventDefault(); this.syncCaps(e); return; }
       if (code) { e.preventDefault(); if (!e.repeat || this.held.has(code)) this.key(code, true); }
     });
     on(window, 'keyup', (e) => {
       if (modalOpen()) return;
       const code = KEYMAP[e.code];
-      if (code === 58 && MAC_CLIENT) { e.preventDefault(); this.tap(58); return; }
+      if (code === 58 && MAC_CLIENT) { e.preventDefault(); this.syncCaps(e); return; }
       if (code) { e.preventDefault(); if (this.held.has(code)) this.key(code, false); }
     });
     on(window, 'blur', () => this.releaseAll());
@@ -602,7 +608,7 @@ const SHORTCUTS = {
     ['终端', 'Ctrl+Alt+T', [K.CTRL, K.ALT, K.T]], ['截图', 'PrtSc', [K.PRINT]],
   ],
 };
-function buildKeysMenu(s, os, canLock) {
+function buildKeysMenu(s, os, canLock, canType) {
   const items = (SHORTCUTS[os] || SHORTCUTS.windows).map(([label, keys, codes]) => {
     const b = document.createElement('button');
     b.innerHTML = `<span>${esc(label)}</span><kbd>${esc(keys)}</kbd>`;
@@ -625,6 +631,11 @@ function buildKeysMenu(s, os, canLock) {
     };
     items.push(b);
   }
+  if (canType) items.push(typeTextButton(s));
+  $('#keysMenu').replaceChildren(...items);
+  $('#btnKeys').hidden = false;
+}
+function typeTextButton(s) {
   const t = document.createElement('button');
   t.innerHTML = '<span>输入文本…</span><kbd>Aa</kbd>';
   t.onclick = () => {
@@ -634,9 +645,7 @@ function buildKeysMenu(s, os, canLock) {
     if (text) s.typeText(text);
     s.canvas.focus();
   };
-  items.push(t);
-  $('#keysMenu').replaceChildren(...items);
-  $('#btnKeys').hidden = false;
+  return t;
 }
 function toggleKeysMenu(show) {
   const m = $('#keysMenu');
