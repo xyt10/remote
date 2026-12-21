@@ -31,8 +31,10 @@ type Config struct {
 	MaxFPS     int
 	MaxKbps    int
 	NoInput    bool
-	Injector   Injector // overrides the platform injector (tests)
-	Logf       func(string, ...any)
+	// PointerRegion: see InjectorOptions.
+	PointerRegion string
+	Injector      Injector // overrides the platform injector (tests)
+	Logf          func(string, ...any)
 }
 
 // Host serves streams.
@@ -89,7 +91,7 @@ func New(node *mesh.Node, cfg Config) (*Host, error) {
 	} else if cfg.NoInput {
 		h.input = nopInjector{}
 	} else {
-		h.input = newInjector(cfg.Logf)
+		h.input = newInjector(InjectorOptions{Logf: cfg.Logf, PointerRegion: cfg.PointerRegion})
 	}
 	p.notify = func(pp *PendingPIN) {
 		cfg.Logf("host: ==== pairing request from %q: PIN %s (valid 2 minutes) ====", pp.Name, pp.PIN)
@@ -289,10 +291,10 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 	}
 	var audio AudioSource
 	if m.Audio && h.hasFF {
-		if a, err := startFFmpegAudio(h.cfg.FFmpeg.Path, h.cfg.Audio, h.cfg.Logf); err != nil {
+		if in, err := resolveAudio(h.cfg.FFmpeg.Path, h.cfg.Audio, h.cfg.Logf); err != nil {
 			h.cfg.Logf("host: audio unavailable: %v", err)
-		} else if a != nil {
-			audio = a
+		} else if in != nil {
+			audio = startFFmpegAudio(h.cfg.FFmpeg.Path, in, h.cfg.Logf)
 		}
 	}
 	ctx, cancel := context.WithCancel(c.Context())

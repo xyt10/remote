@@ -87,16 +87,6 @@ func (v *jpegVideo) Err() error {
 	return v.err
 }
 
-// screenSize returns the size of the primary display, if it can be read.
-func screenSize() (int, int) {
-	defer func() { recover() }()
-	if screenshot.NumActiveDisplays() == 0 {
-		return 0, 0
-	}
-	b := screenshot.GetDisplayBounds(0)
-	return b.Dx(), b.Dy()
-}
-
 // downscale shrinks img to fit in w x h (nearest neighbour; cheap).
 func downscale(img image.Image, w, h int) image.Image {
 	b := img.Bounds()

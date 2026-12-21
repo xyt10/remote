@@ -41,6 +41,8 @@ const usage = `remote %s — 自托管远程桌面（组网 + 串流 + 客户端
   remote host   [flags]   在被控电脑上运行：抓屏、编码、串流、注入键鼠（类似 Sunshine）
   remote client [flags]   在你手边的电脑上运行：浏览器里看画面、操作（类似 Moonlight）
   remote peers  [flags]   列出网络里的设备和连接路径
+  remote install host|client [flags]   设为登录后自动运行（参数同上）
+  remote uninstall host|client         取消自动运行
   remote version
 
 每个子命令加 -h 查看参数。公共参数也可以用环境变量 REMOTE_CONTROL、REMOTE_AUTHKEY 提供。
@@ -65,6 +67,12 @@ func main() {
 		err = runClient(ctx, os.Args[2:])
 	case "peers":
 		err = runPeers(ctx, os.Args[2:])
+	case "install":
+		err = runInstall(os.Args[2:])
+	case "uninstall":
+		err = runUninstall(os.Args[2:])
+	case "autostart":
+		err = runAutostart(ctx, os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Println(version)
 	case "help", "-h", "--help":
@@ -162,19 +170,61 @@ func portOf(listen string) string {
 	return ":" + p
 }
 
-func runHost(ctx context.Context, args []string) error {
+type hostOpts struct {
+	nf                                     nodeFlags
+	ffmpeg, capture, encoder, audio, admin string
+	pointer                                string
+	gop                                    time.Duration
+	fec                                    int
+	noInput                                bool
+}
+
+func hostFlagSet(o *hostOpts) *flag.FlagSet {
 	fs := flag.NewFlagSet("host", flag.ExitOnError)
-	var nf nodeFlags
-	nf.register(fs, "host", 41641)
-	ffmpeg := fs.String("ffmpeg", "ffmpeg", "ffmpeg 可执行文件")
-	capture := fs.String("capture", "auto", "画面来源：auto（本机屏幕）、test（测试图案）或自定义 ffmpeg 输入参数，可用 {fps}")
-	encoder := fs.String("encoder", "auto", "H.264 编码器：auto、libx264、h264_nvenc、h264_qsv、h264_amf、h264_vaapi、h264_videotoolbox")
-	gop := fs.Duration("gop", 4*time.Second, "关键帧间隔（丢包时另会按需重启编码器拿关键帧）")
-	audio := fs.String("audio", "auto", "声音来源：auto、off、test 或自定义 ffmpeg 输入参数")
-	fec := fs.Int("fec", 20, "前向纠错冗余百分比")
-	admin := fs.String("admin", "127.0.0.1:47990", "本地管理页地址（显示配对 PIN），空 = 关闭")
-	noInput := fs.Bool("no-input", false, "只看不控：不注入键鼠")
-	fs.Parse(args)
+	o.nf.register(fs, "host", 41641)
+	fs.StringVar(&o.ffmpeg, "ffmpeg", "ffmpeg", "ffmpeg 可执行文件")
+	fs.StringVar(&o.capture, "capture", "auto", "画面来源：auto（本机主屏幕）、test（测试图案）或自定义 ffmpeg 输入参数，可用 {fps}")
+	fs.StringVar(&o.encoder, "encoder", "auto", "H.264 编码器：auto、libx264、h264_nvenc、h264_qsv、h264_amf、h264_vaapi、h264_videotoolbox")
+	fs.DurationVar(&o.gop, "gop", 4*time.Second, "关键帧间隔（丢包时另会按需重启编码器拿关键帧）")
+	fs.StringVar(&o.audio, "audio", "auto", "声音来源：auto、off、test 或自定义 ffmpeg 输入参数")
+	fs.IntVar(&o.fec, "fec", 20, "前向纠错冗余百分比")
+	fs.StringVar(&o.admin, "admin", "127.0.0.1:47990", "本地管理页地址（显示配对 PIN），空 = 关闭")
+	fs.BoolVar(&o.noInput, "no-input", false, "只看不控：不注入键鼠")
+	fs.StringVar(&o.pointer, "pointer-region", "screen", "Windows：绝对鼠标坐标对应 screen（主屏幕，默认抓的就是它）或 desktop（自定义抓整个虚拟桌面时）")
+	return fs
+}
+
+type clientOpts struct {
+	nf          nodeFlags
+	ui, connect string
+	open        bool
+}
+
+func clientFlagSet(o *clientOpts) *flag.FlagSet {
+	fs := flag.NewFlagSet("client", flag.ExitOnError)
+	o.nf.register(fs, "client", 0)
+	fs.StringVar(&o.ui, "ui", "127.0.0.1:47989", "本地网页地址")
+	fs.BoolVar(&o.open, "open", true, "自动打开浏览器")
+	fs.StringVar(&o.connect, "connect", "", "打开后直接连接这台主机")
+	return fs
+}
+
+// flagSetFor returns a role's flags (used to validate `remote install`).
+func flagSetFor(role string) *flag.FlagSet {
+	if role == "host" {
+		fs := hostFlagSet(&hostOpts{})
+		fs.Init("host", flag.ContinueOnError)
+		return fs
+	}
+	fs := clientFlagSet(&clientOpts{})
+	fs.Init("client", flag.ContinueOnError)
+	return fs
+}
+
+func runHost(ctx context.Context, args []string) error {
+	var o hostOpts
+	hostFlagSet(&o).Parse(args)
+	nf := &o.nf
 
 	node, err := nf.start(ctx, true)
 	if err != nil {
@@ -182,18 +232,19 @@ func runHost(ctx context.Context, args []string) error {
 	}
 	defer node.Close()
 	h, err := host.New(node, host.Config{
-		StateDir:   nf.state,
-		FFmpeg:     host.FFmpegConfig{Path: *ffmpeg, Capture: *capture, Encoder: *encoder, GOP: *gop},
-		Audio:      *audio,
-		FECPercent: *fec,
-		NoInput:    *noInput,
-		Logf:       log.Printf,
+		StateDir:      nf.state,
+		FFmpeg:        host.FFmpegConfig{Path: o.ffmpeg, Capture: o.capture, Encoder: o.encoder, GOP: o.gop},
+		Audio:         o.audio,
+		FECPercent:    o.fec,
+		NoInput:       o.noInput,
+		PointerRegion: o.pointer,
+		Logf:          log.Printf,
 	})
 	if err != nil {
 		return err
 	}
-	if *admin != "" {
-		ln, err := net.Listen("tcp", *admin)
+	if o.admin != "" {
+		ln, err := net.Listen("tcp", o.admin)
 		if err != nil {
 			log.Printf("host: admin page disabled: %v", err)
 		} else {
@@ -205,20 +256,16 @@ func runHost(ctx context.Context, args []string) error {
 }
 
 func runClient(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("client", flag.ExitOnError)
-	var nf nodeFlags
-	nf.register(fs, "client", 0)
-	ui := fs.String("ui", "127.0.0.1:47989", "本地网页地址")
-	open := fs.Bool("open", true, "自动打开浏览器")
-	connect := fs.String("connect", "", "打开后直接连接这台主机")
-	fs.Parse(args)
+	var o clientOpts
+	clientFlagSet(&o).Parse(args)
+	nf := &o.nf
 
 	node, err := nf.start(ctx, false)
 	if err != nil {
 		return err
 	}
 	defer node.Close()
-	ln, err := net.Listen("tcp", *ui)
+	ln, err := net.Listen("tcp", o.ui)
 	if err != nil {
 		return err
 	}
@@ -226,11 +273,11 @@ func runClient(ctx context.Context, args []string) error {
 	srv := &http.Server{Handler: c.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() { <-ctx.Done(); srv.Close() }()
 	url := "http://" + ln.Addr().String() + "/"
-	if *connect != "" {
-		url += "?connect=" + *connect
+	if o.connect != "" {
+		url += "?connect=" + o.connect
 	}
 	log.Printf("client: 打开 %s", url)
-	if *open {
+	if o.open {
 		go func() {
 			node.WaitNetMap(ctx)
 			openBrowser(url)

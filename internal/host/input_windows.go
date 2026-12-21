@@ -3,20 +3,28 @@
 package host
 
 import (
-	"sync"
+	"runtime"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 
 	"github.com/xyt10/remote/internal/stream"
 )
 
 // Windows input injection with SendInput. Keys are sent as hardware scan
-// codes so they work in games that read raw input. Gamepads would need the
-// ViGEmBus driver and are not supported here.
+// codes so games that read raw input see them too. All injection happens on
+// one OS thread that follows the active input desktop, so input keeps working
+// on the lock screen and UAC prompts when the host runs with enough rights
+// (as SYSTEM, or elevated for elevated windows). Gamepads use ViGEmBus.
 
 var (
-	user32        = syscall.NewLazyDLL("user32.dll")
-	procSendInput = user32.NewProc("SendInput")
+	user32               = windows.NewLazySystemDLL("user32.dll")
+	procSendInput        = user32.NewProc("SendInput")
+	procGetSystemMetrics = user32.NewProc("GetSystemMetrics")
+	procOpenInputDesktop = user32.NewProc("OpenInputDesktop")
+	procSetThreadDesktop = user32.NewProc("SetThreadDesktop")
+	procCloseDesktop     = user32.NewProc("CloseDesktop")
 )
 
 const (
@@ -41,6 +49,13 @@ const (
 	keyUp       = 0x0002
 	keyUnicode  = 0x0004
 	keyScancode = 0x0008
+
+	smCxScreen        = 0
+	smCyScreen        = 1
+	smXVirtualScreen  = 76
+	smYVirtualScreen  = 77
+	smCxVirtualScreen = 78
+	smCyVirtualScreen = 79
 )
 
 type mouseInput struct {
@@ -70,14 +85,9 @@ type keyINPUT struct {
 	_   [8]byte
 }
 
-func sendMouse(m mouseInput) {
-	in := mouseINPUT{typ: inputMouse, mi: m}
-	procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
-}
-
-func sendKey(k keybdInput) {
-	in := keyINPUT{typ: inputKeyboard, ki: k}
-	procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(mouseINPUT{}))
+func metric(i int) int32 {
+	r, _, _ := procGetSystemMetrics.Call(uintptr(i))
+	return int32(r)
 }
 
 // evdev code -> PC/AT set 1 scan code; codes 1..88 map one to one.
@@ -89,12 +99,68 @@ var extendedScan = map[uint16]uint16{
 }
 
 type windowsInjector struct {
-	mu   sync.Mutex
-	held heldTracker
+	logf    func(string, ...any)
+	region  string
+	jobs    chan func()
+	desktop uintptr
+
+	// Owned by the injection thread.
+	held     heldTracker
+	bus      *vigemBus
+	busErr   error
+	pads     [4]uint32 // ViGEm serials, 0 = not plugged
+	warnPads bool
 }
 
-func newInjector(logf func(string, ...any)) Injector {
-	return &windowsInjector{held: heldTracker{}}
+func newInjector(opts InjectorOptions) Injector {
+	w := &windowsInjector{logf: opts.Logf, region: opts.PointerRegion, jobs: make(chan func(), 1024), held: heldTracker{}}
+	go w.loop()
+	return w
+}
+
+func (w *windowsInjector) loop() {
+	runtime.LockOSThread() // SetThreadDesktop is per thread
+	w.attachInputDesktop()
+	for job := range w.jobs {
+		job()
+	}
+}
+
+// attachInputDesktop switches this thread to the desktop that currently
+// receives input (Default, Winlogon for the lock screen / UAC, ...).
+func (w *windowsInjector) attachInputDesktop() {
+	const genericAll = 0x10000000
+	h, _, _ := procOpenInputDesktop.Call(0, 0, genericAll)
+	if h == 0 {
+		return
+	}
+	if r, _, _ := procSetThreadDesktop.Call(h); r == 0 {
+		procCloseDesktop.Call(h)
+		return
+	}
+	if w.desktop != 0 {
+		procCloseDesktop.Call(w.desktop)
+	}
+	w.desktop = h
+}
+
+func (w *windowsInjector) send(ptr unsafe.Pointer) {
+	size := unsafe.Sizeof(mouseINPUT{})
+	if r, _, _ := procSendInput.Call(1, uintptr(ptr), size); r == 0 {
+		// Usually ERROR_ACCESS_DENIED after the input desktop changed.
+		w.attachInputDesktop()
+		procSendInput.Call(1, uintptr(ptr), size)
+	}
+}
+
+func (w *windowsInjector) sendMouse(m mouseInput) {
+	in := mouseINPUT{typ: inputMouse, mi: m}
+	w.send(unsafe.Pointer(&in))
+}
+
+func (w *windowsInjector) sendKey(k keybdInput) {
+	in := keyINPUT{typ: inputKeyboard, ki: k}
+	w.send(unsafe.Pointer(&in))
 }
 
 func (w *windowsInjector) key(code uint16, down bool) {
@@ -116,20 +182,39 @@ func (w *windowsInjector) key(code uint16, down bool) {
 	if !down {
 		k.flags |= keyUp
 	}
-	sendKey(k)
+	w.sendKey(k)
 }
 
-func (w *windowsInjector) Inject(e *stream.InputEvent) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+// absolute maps 0..65535 over the streamed screen to SendInput's 0..65535
+// over the virtual desktop. The default capture is the primary monitor,
+// whose top-left corner is (0,0) in virtual desktop coordinates.
+func (w *windowsInjector) absolute(x, y int32) (int32, int32) {
+	if w.region == "desktop" {
+		return x, y
+	}
+	vx, vy := metric(smXVirtualScreen), metric(smYVirtualScreen)
+	vw, vh := max(metric(smCxVirtualScreen), 2), max(metric(smCyVirtualScreen), 2)
+	pw, ph := max(metric(smCxScreen), 1), max(metric(smCyScreen), 1)
+	px := int64(x) * int64(pw-1) / 65535
+	py := int64(y) * int64(ph-1) / 65535
+	return int32((px - int64(vx)) * 65535 / int64(vw-1)), int32((py - int64(vy)) * 65535 / int64(vh-1))
+}
+
+func (w *windowsInjector) Inject(ev *stream.InputEvent) {
+	e := *ev
+	w.jobs <- func() { w.inject(&e) }
+}
+
+func (w *windowsInjector) inject(e *stream.InputEvent) {
 	switch e.Type {
 	case stream.InputKey:
 		w.held.set(e.Code, e.Down)
 		w.key(e.Code, e.Down)
 	case stream.InputMouseRel:
-		sendMouse(mouseInput{dx: e.X, dy: e.Y, flags: mouseMove})
+		w.sendMouse(mouseInput{dx: e.X, dy: e.Y, flags: mouseMove})
 	case stream.InputMouseAbs:
-		sendMouse(mouseInput{dx: e.X, dy: e.Y, flags: mouseMove | mouseAbsolute | mouseVirtualDesk})
+		x, y := w.absolute(e.X, e.Y)
+		w.sendMouse(mouseInput{dx: x, dy: y, flags: mouseMove | mouseAbsolute | mouseVirtualDesk})
 	case stream.InputMouseBtn:
 		if int(e.Button) >= len(mouseButtons) {
 			return
@@ -138,19 +223,58 @@ func (w *windowsInjector) Inject(e *stream.InputEvent) {
 		w.button(e.Button, e.Down)
 	case stream.InputScroll:
 		if e.Y != 0 {
-			sendMouse(mouseInput{mouseData: uint32(e.Y), flags: mouseWheel})
+			w.sendMouse(mouseInput{mouseData: uint32(e.Y), flags: mouseWheel})
 		}
 		if e.X != 0 {
-			sendMouse(mouseInput{mouseData: uint32(e.X), flags: mouseHWheel})
+			w.sendMouse(mouseInput{mouseData: uint32(e.X), flags: mouseHWheel})
 		}
 	case stream.InputText:
 		for _, u := range syscall.StringToUTF16(e.Text) {
 			if u == 0 {
 				break
 			}
-			sendKey(keybdInput{scan: u, flags: keyUnicode})
-			sendKey(keybdInput{scan: u, flags: keyUnicode | keyUp})
+			w.sendKey(keybdInput{scan: u, flags: keyUnicode})
+			w.sendKey(keybdInput{scan: u, flags: keyUnicode | keyUp})
 		}
+	case stream.InputGamepad:
+		w.gamepad(e)
+	case stream.InputGamepadOff:
+		if int(e.Pad) < len(w.pads) && w.pads[e.Pad] != 0 {
+			w.bus.unplug(w.pads[e.Pad])
+			w.pads[e.Pad] = 0
+		}
+	}
+}
+
+func (w *windowsInjector) gamepad(e *stream.InputEvent) {
+	if int(e.Pad) >= len(w.pads) {
+		return
+	}
+	if w.bus == nil && w.busErr == nil {
+		w.bus, w.busErr = openViGEm()
+	}
+	if w.busErr != nil {
+		if !w.warnPads {
+			w.logf("host: gamepad unavailable: %v", w.busErr)
+			w.warnPads = true
+		}
+		return
+	}
+	if w.pads[e.Pad] == 0 {
+		serial, err := w.bus.plug()
+		if err != nil {
+			if !w.warnPads {
+				w.logf("host: gamepad: %v", err)
+				w.warnPads = true
+			}
+			return
+		}
+		w.logf("host: virtual Xbox 360 controller %d connected", e.Pad+1)
+		w.pads[e.Pad] = serial
+	}
+	if err := w.bus.report(w.pads[e.Pad], e); err != nil {
+		// The pad may have been removed (driver restart): replug next time.
+		w.pads[e.Pad] = 0
 	}
 }
 
@@ -165,12 +289,10 @@ func (w *windowsInjector) button(b byte, down bool) {
 	} else if b == 4 {
 		m.mouseData = 2
 	}
-	sendMouse(m)
+	w.sendMouse(m)
 }
 
-func (w *windowsInjector) ReleaseAll() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+func (w *windowsInjector) releaseAll() {
 	for code := range w.held {
 		switch code {
 		case btnLeft:
@@ -188,6 +310,29 @@ func (w *windowsInjector) ReleaseAll() {
 		}
 	}
 	clear(w.held)
+	for i, s := range w.pads {
+		if s != 0 {
+			w.bus.unplug(s)
+			w.pads[i] = 0
+		}
+	}
 }
 
-func (w *windowsInjector) Close() { w.ReleaseAll() }
+// ReleaseAll waits until everything is released.
+func (w *windowsInjector) ReleaseAll() {
+	done := make(chan struct{})
+	w.jobs <- func() { w.releaseAll(); close(done) }
+	<-done
+}
+
+func (w *windowsInjector) Close() {
+	w.ReleaseAll()
+	done := make(chan struct{})
+	w.jobs <- func() {
+		if w.bus != nil {
+			w.bus.close()
+		}
+		close(done)
+	}
+	<-done
+}

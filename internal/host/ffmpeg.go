@@ -44,7 +44,7 @@ type FFmpegConfig struct {
 
 // captureArgs returns the ffmpeg input arguments for screen capture.
 // {fps} in a custom capture string is replaced by the frame rate.
-func captureArgs(capture string, fps int) ([]string, error) {
+func captureArgs(ffmpeg, capture string, fps int) ([]string, error) {
 	f := strconv.Itoa(fps)
 	switch capture {
 	case "", "auto":
@@ -56,7 +56,7 @@ func captureArgs(capture string, fps int) ([]string, error) {
 			}
 			return []string{"-f", "x11grab", "-framerate", f, "-draw_mouse", "1", "-i", display}, nil
 		case "windows":
-			return []string{"-f", "gdigrab", "-framerate", f, "-draw_mouse", "1", "-i", "desktop"}, nil
+			return windowsCapture(ffmpeg, f), nil
 		case "darwin":
 			return []string{"-f", "avfoundation", "-framerate", f, "-capture_cursor", "1", "-i", "Capture screen 0:none"}, nil
 		}
@@ -69,6 +69,43 @@ func captureArgs(capture string, fps int) ([]string, error) {
 		return nil, errors.New("empty capture arguments")
 	}
 	return args, nil
+}
+
+// windowsCapture prefers DXGI Desktop Duplication (ffmpeg's ddagrab, the
+// API Sunshine uses: fast, captures full screen games) and falls back to
+// GDI. Both capture the primary monitor, which is what absolute pointer
+// coordinates are mapped onto.
+func windowsCapture(ffmpeg, fps string) []string {
+	if hasFilter(ffmpeg, "ddagrab") {
+		return []string{"-f", "lavfi", "-i", "ddagrab=output_idx=0:draw_mouse=1:framerate=" + fps + ",hwdownload,format=bgra"}
+	}
+	w, h := screenSize()
+	args := []string{"-f", "gdigrab", "-framerate", fps, "-draw_mouse", "1"}
+	if w > 0 && h > 0 {
+		args = append(args, "-offset_x", "0", "-offset_y", "0", "-video_size", fmt.Sprintf("%dx%d", w, h))
+	}
+	return append(args, "-i", "desktop")
+}
+
+var filterCache sync.Map
+
+// hasFilter reports whether ffmpeg was built with a filter.
+func hasFilter(ffmpeg, name string) bool {
+	if v, ok := filterCache.Load(name); ok {
+		return v.(bool)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, _ := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-filters").Output()
+	found := false
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 2 && f[1] == name {
+			found = true
+		}
+	}
+	filterCache.Store(name, found)
+	return found
 }
 
 // encoderArgs returns low latency settings for an ffmpeg H.264 encoder.
@@ -147,7 +184,7 @@ type ffmpegVideo struct {
 }
 
 func startFFmpegVideo(cfg FFmpegConfig, p stream.VideoParams) (*ffmpegVideo, error) {
-	if _, err := captureArgs(cfg.Capture, p.FPS); err != nil {
+	if _, err := captureArgs(cfg.Path, cfg.Capture, p.FPS); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -184,7 +221,7 @@ func (v *ffmpegVideo) RequestKeyframe() {
 }
 
 func (v *ffmpegVideo) args() []string {
-	in, _ := captureArgs(v.cfg.Capture, v.params.FPS)
+	in, _ := captureArgs(v.cfg.Path, v.cfg.Capture, v.params.FPS)
 	gop := int(v.cfg.GOP.Seconds() * float64(v.params.FPS))
 	if gop <= 0 {
 		gop = 100000
@@ -294,19 +331,27 @@ type AudioSource interface {
 	Close()
 }
 
-func audioArgs(spec string) ([]string, error) {
+// audioInput is where ffmpeg reads sound from: input arguments, and for
+// platform capture APIs that ffmpeg lacks (WASAPI loopback) a pipe that
+// feeds raw PCM on ffmpeg's stdin.
+type audioInput struct {
+	args []string
+	// open starts platform capture and returns the PCM stream plus the
+	// ffmpeg input arguments describing it. Nil when args are enough.
+	open func(ctx context.Context) (io.ReadCloser, []string, error)
+}
+
+// resolveAudio turns the -audio flag into an input; nil means no audio.
+func resolveAudio(ffmpeg, spec string, logf func(string, ...any)) (*audioInput, error) {
 	switch spec {
 	case "", "off":
 		return nil, nil
 	case "auto":
-		if runtime.GOOS == "linux" {
-			return []string{"-f", "pulse", "-fragment_size", "3840", "-i", "@DEFAULT_MONITOR@"}, nil
-		}
-		return nil, nil
+		return platformAudio(ffmpeg, logf)
 	case "test":
-		return []string{"-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"}, nil
+		return &audioInput{args: []string{"-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"}}, nil
 	}
-	return splitArgs(spec), nil
+	return &audioInput{args: splitArgs(spec)}, nil
 }
 
 type ffmpegAudio struct {
@@ -314,57 +359,82 @@ type ffmpegAudio struct {
 	cancel context.CancelFunc
 }
 
-func startFFmpegAudio(path, spec string, logf func(string, ...any)) (*ffmpegAudio, error) {
-	in, err := audioArgs(spec)
-	if err != nil || in == nil {
-		return nil, err
-	}
+func startFFmpegAudio(path string, in *audioInput, logf func(string, ...any)) *ffmpegAudio {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &ffmpegAudio{out: make(chan []byte, 64), cancel: cancel}
-	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-fflags", "nobuffer"}
-	args = append(args, in...)
-	args = append(args, "-vn", "-ac", "2", "-ar", "48000", "-c:a", "libopus", "-b:a", "128k",
-		"-application", "lowdelay", "-frame_duration", "10",
-		"-f", "ogg", "-page_duration", "10000", "-flush_packets", "1", "pipe:1")
 	go func() {
 		defer close(a.out)
 		for fails := 0; ctx.Err() == nil && fails < 3; fails++ {
-			cmd := exec.CommandContext(ctx, path, args...)
-			var stderr bytes.Buffer
-			cmd.Stderr = &limitedWriter{w: &stderr, n: 4096}
-			stdout, _ := cmd.StdoutPipe()
-			if err := cmd.Start(); err != nil {
-				logf("host: audio: %v", err)
-				return
-			}
 			start := time.Now()
-			or := newOggReader(stdout)
-			for {
-				pkt, err := or.Next()
-				if err != nil {
-					break
-				}
-				if bytes.HasPrefix(pkt, []byte("OpusHead")) || bytes.HasPrefix(pkt, []byte("OpusTags")) {
-					continue
-				}
-				select {
-				case a.out <- pkt:
-				default: // never let audio back up
-				}
-			}
-			cmd.Process.Kill()
-			cmd.Wait()
+			err := a.runOnce(ctx, path, in)
 			if ctx.Err() != nil {
 				return
 			}
 			if time.Since(start) > 10*time.Second {
 				fails = 0
 			}
-			logf("host: audio capture stopped: %s", strings.TrimSpace(stderr.String()))
-			time.Sleep(time.Second)
+			logf("host: audio capture stopped: %v", err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
 		}
 	}()
-	return a, nil
+	return a
+}
+
+func (a *ffmpegAudio) runOnce(ctx context.Context, path string, in *audioInput) error {
+	inArgs := in.args
+	var stdin io.ReadCloser
+	if in.open != nil {
+		var err error
+		stdin, inArgs, err = in.open(ctx)
+		if err != nil {
+			return err
+		}
+		defer stdin.Close()
+	}
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-fflags", "nobuffer"}
+	if stdin != nil {
+		args = args[:3] // reading stdin: drop -nostdin
+		args = append(args, "-fflags", "nobuffer")
+	}
+	args = append(args, inArgs...)
+	args = append(args, "-vn", "-ac", "2", "-ar", "48000", "-c:a", "libopus", "-b:a", "128k",
+		"-application", "lowdelay", "-frame_duration", "10",
+		"-f", "ogg", "-page_duration", "10000", "-flush_packets", "1", "pipe:1")
+	cmd := exec.CommandContext(ctx, path, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &limitedWriter{w: &stderr, n: 4096}
+	cmd.Stdin = stdin
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	or := newOggReader(stdout)
+	for {
+		pkt, err := or.Next()
+		if err != nil {
+			break
+		}
+		if bytes.HasPrefix(pkt, []byte("OpusHead")) || bytes.HasPrefix(pkt, []byte("OpusTags")) {
+			continue
+		}
+		select {
+		case a.out <- pkt:
+		default: // never let audio back up
+		}
+	}
+	cmd.Process.Kill()
+	werr := cmd.Wait()
+	if msg := strings.TrimSpace(stderr.String()); msg != "" {
+		return errors.New(msg)
+	}
+	return werr
 }
 
 func (a *ffmpegAudio) Packets() <-chan []byte { return a.out }

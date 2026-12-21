@@ -79,12 +79,16 @@ remote client -control http://<协调服务器IP>:7470 -authkey <key> -name lapt
 
 ### 串流（Sunshine 的思路）
 
-- **抓屏 + 编码**交给 ffmpeg 子进程：Linux 用 `x11grab`，Windows 用 `gdigrab`，macOS 用 `avfoundation`；编码器 `-encoder auto` 时依次试 NVENC / QSV / AMF / VAAPI / VideoToolbox，都不行就用 libx264（`ultrafast` + `zerolatency`，无 B 帧）。
+- **抓屏 + 编码**交给 ffmpeg 子进程：Linux 用 `x11grab`，Windows 用 DXGI 桌面复制（`ddagrab`），macOS 用 `avfoundation`；编码器 `-encoder auto` 时依次试 NVENC / QSV / AMF / VAAPI / VideoToolbox，都不行就用 libx264（`ultrafast` + `zerolatency`，无 B 帧）。
 - **零额外延迟的分帧**：让 ffmpeg 输出 FLV 而不是裸 H.264。FLV 每帧带长度，编码器吐出一帧就能立刻发出去；裸流要等下一帧开头才知道上一帧结束，会多一帧延迟。
 - **前向纠错**：每帧切成 1100 字节的分片，再加 Reed-Solomon 冗余分片（默认 20%，至少 2 片），用 QUIC 不可靠数据报发送。丢几个包也能当场恢复，不用重传。这和 Moonlight/Sunshine 的视频传输方式一样。
 - **关键帧**：一帧实在恢复不了时，客户端不解码后面的残缺画面，而是要一个关键帧。ffmpeg 子进程没法被"命令"出关键帧，所以主机会重启编码器（有频率限制）；另外每 `-gop`（默认 4 秒）也有一个定期关键帧。
-- **声音**：ffmpeg 抓系统声音编码成 Opus（10 ms 一包），从 Ogg 里拆出来单独发。Linux 默认抓 PulseAudio/PipeWire 的默认输出监视器。
-- **键鼠手柄注入**：Linux 用 `/dev/uinput` 虚拟设备（X11、Wayland、控制台都能用，手柄模拟成 Xbox 360）；Windows 用 `SendInput` 发扫描码（游戏里也认）。连接断开时自动松开所有按着的键，避免卡键。
+- **声音**：抓系统正在播放的声音，编码成 Opus（10 ms 一包），从 Ogg 里拆出来单独发。Windows 用 WASAPI 回环，Linux 用 PulseAudio/PipeWire 的监视源，macOS 用回环声卡。
+- **键鼠手柄注入**：
+  - Linux：`/dev/uinput` 虚拟设备，X11、Wayland、控制台都能用，手柄模拟成 Xbox 360。
+  - Windows：`SendInput` 发扫描码（游戏里也认），手柄通过 ViGEmBus 驱动模拟。
+  - macOS：Quartz 事件（`CGEventPost`），会自己算双击次数、按住拖动，带上修饰键状态。
+  - 连接断开时自动松开所有按着的键，避免卡键。
 - **没装 ffmpeg 时**：用纯 Go 抓屏 + JPEG，每帧都是独立图片，带宽大一些但什么都不用装。
 
 ### 客户端（Moonlight 的思路）
@@ -111,14 +115,15 @@ remote client -control http://<协调服务器IP>:7470 -authkey <key> -name lapt
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `-name` | 主机名 | 在网络里显示的名字 |
-| `-capture` | `auto` | `auto` 本机屏幕；`test` 测试图案；或自定义 ffmpeg 输入参数，比如 `-capture "-f x11grab -framerate {fps} -i :1"`、Windows 上用 `-capture "-f lavfi -i ddagrab=framerate={fps},hwdownload,format=bgra"` |
+| `-capture` | `auto` | `auto` 本机主屏幕；`test` 测试图案；或自定义 ffmpeg 输入参数，比如 `-capture "-f x11grab -framerate {fps} -i :1"`、Windows 上用 `-capture "-f lavfi -i ddagrab=framerate={fps},hwdownload,format=bgra"` |
 | `-encoder` | `auto` | `libx264`、`h264_nvenc`、`h264_qsv`、`h264_amf`、`h264_vaapi`、`h264_videotoolbox` |
-| `-audio` | `auto` | `auto`（Linux 抓默认输出）、`off`、`test`，或 ffmpeg 输入参数。Windows 例：`-audio "-f dshow -i audio=\"立体声混音 (Realtek(R) Audio)\""` |
+| `-audio` | `auto` | `auto`（抓系统正在播放的声音，见下面各平台说明）、`off`、`test`，或自定义 ffmpeg 输入参数 |
 | `-gop` | `4s` | 定期关键帧间隔 |
 | `-fec` | `20` | FEC 冗余百分比；网络差就调大 |
 | `-admin` | `127.0.0.1:47990` | 本地管理页（配对 PIN、已配对设备、取消配对） |
 | `-no-input` | 关 | 只给看，不接受控制 |
 | `-port` | `41641` | 本地 UDP 端口；路由器能做端口映射的话，映射这个端口直连更稳 |
+| `-pointer-region` | `screen` | Windows：绝对鼠标坐标对应主屏幕；如果用 `-capture` 抓了整个虚拟桌面，就设成 `desktop` |
 
 **`remote client`**
 
@@ -134,16 +139,54 @@ remote client -control http://<协调服务器IP>:7470 -authkey <key> -name lapt
 
 ## 各平台说明
 
-| | 抓屏 | 编码 | 声音 | 键鼠 | 手柄 |
-|---|---|---|---|---|---|
-| Linux (X11) | ✅ x11grab | ✅ | ✅ PulseAudio/PipeWire | ✅ uinput | ✅ uinput |
-| Linux (Wayland) | 需自定义 `-capture`（kmsgrab / pipewire） | ✅ | ✅ | ✅ uinput | ✅ |
-| Windows | ✅ gdigrab（或 ddagrab） | ✅ | 需指定 `-audio` 设备 | ✅ SendInput | ❌（需要 ViGEmBus 驱动，未实现） |
-| macOS | ✅ avfoundation（需屏幕录制权限） | ✅ | 需虚拟声卡（如 BlackHole） | ❌ 只能看 | ❌ |
+| | 抓屏 | 编码 | 声音 | 键鼠 | 手柄 | 开机自启 |
+|---|---|---|---|---|---|---|
+| Windows | ✅ DXGI 桌面复制（ddagrab），旧版 ffmpeg 退回 gdigrab | ✅ NVENC / QSV / AMF / x264 | ✅ WASAPI 回环，什么都不用装 | ✅ SendInput（扫描码） | ✅ 虚拟 Xbox 360（需装 ViGEmBus 驱动） | ✅ 登录时的计划任务 |
+| macOS | ✅ AVFoundation | ✅ VideoToolbox / x264 | ✅ 需要回环声卡（BlackHole 等，自动识别） | ✅ Quartz 事件（CGEvent） | ❌ 系统不允许（见下） | ✅ LaunchAgent |
+| Linux (X11) | ✅ x11grab | ✅ NVENC / VAAPI / QSV / x264 | ✅ PulseAudio / PipeWire | ✅ uinput | ✅ uinput（模拟 Xbox 360） | ✅ systemd 用户服务 |
+| Linux (Wayland) | 需自定义 `-capture`（kmsgrab / pipewire） | ✅ | ✅ | ✅ uinput | ✅ | ✅ |
 
-- **Linux 的 uinput 权限**：运行主机的用户要能写 `/dev/uinput`，例如 `sudo setfacl -m u:$USER:rw /dev/uinput`，或者加一条 udev 规则 `KERNEL=="uinput", GROUP="input", MODE="0660"` 并把自己加进 `input` 组。
-- **浏览器**：最新版 Chrome / Edge / Safari 都支持 WebCodecs H.264；不支持时客户端会自动退回 JPEG 模式。
-- **Windows 防火墙**第一次运行会弹窗，允许即可（否则只能走中继）。
+客户端（`remote client`）三个平台都一样：在 Chrome / Edge / Safari 里打开本地网页。
+
+### Windows 主机
+
+- **抓屏**：ffmpeg 6.0 以上自带 `ddagrab`（DXGI 桌面复制，Sunshine 用的也是这个），能抓全屏游戏，CPU 占用低，会自动选用；旧版 ffmpeg 用 `gdigrab`。默认都抓**主显示器**。
+- **声音**：直接用 WASAPI 回环抓"默认播放设备正在播的声音"，不用开"立体声混音"或装虚拟声卡。
+- **手柄**：安装 [ViGEmBus 驱动](https://github.com/nefarius/ViGEmBus/releases)（Sunshine 也要求装它）。客户端插上手柄后，主机会出现一个虚拟 Xbox 360 手柄。程序直接跟驱动通信，不需要额外的 DLL。
+- **管理员窗口**：Windows 不允许普通权限的程序控制管理员窗口（任务管理器、安装程序等）。想控制它们，请用管理员身份运行主机；`remote install host` 在管理员终端里执行时，会自动用最高权限运行。
+- **高分屏**：程序按物理像素工作，缩放 150% 之类的显示器上鼠标位置也是准的。
+- **锁屏和 UAC 弹窗**：键鼠会自动切换到当前接收输入的桌面，但这需要 SYSTEM 权限，普通方式运行时锁屏界面操作不了（Sunshine 要装成系统服务也是这个原因）。
+
+### macOS 主机
+
+- **权限**：第一次运行后，到 系统设置 → 隐私与安全性，给 `remote`（或启动它的终端）打开 **屏幕录制** 和 **辅助功能**，然后重启主机。没有辅助功能权限时，系统会悄悄丢掉键鼠事件，主机日志里会有提示。
+- **声音**：macOS 没有抓系统声音的公开接口，需要装回环声卡，比如 [BlackHole](https://github.com/ExistentialAudio/BlackHole)。在"音频 MIDI 设置"里建一个"多输出设备"（扬声器 + BlackHole）并设为系统输出。主机会自动找到 BlackHole / Loopback / Soundflower 等设备。Sunshine 在 Mac 上也是这样要求的。
+- **手柄**：macOS 不允许普通程序创建虚拟手柄（需要苹果签发的 DriverKit 驱动），所以 Mac 主机不支持手柄。Sunshine 在 Mac 上也不支持。
+- 这些功能直接调用系统框架（通过 purego），不需要 cgo，可以从任何平台交叉编译。
+
+### Linux 主机
+
+- **uinput 权限**：运行主机的用户要能写 `/dev/uinput`，例如 `sudo setfacl -m u:$USER:rw /dev/uinput`，或者加一条 udev 规则 `KERNEL=="uinput", GROUP="input", MODE="0660"` 并把自己加进 `input` 组。
+
+### 开机自启
+
+```bash
+remote install host -control http://<协调服务器IP>:7470 -authkey <key> -name home-pc
+remote uninstall host
+```
+
+参数和 `remote host` 一样。`install` 会先检查参数，然后按系统设置自启：
+
+- **Linux**：图形会话里的 systemd 用户服务
+- **macOS**：LaunchAgent
+- **Windows**：登录时运行的计划任务，日志写在状态目录的 `remote.log`
+
+`remote install client ...` 也可以用，自启时默认不弹浏览器。
+
+### 其他
+
+- 浏览器：最新版 Chrome / Edge / Safari 都支持 WebCodecs H.264；不支持时客户端会自动退回 JPEG 模式。
+- Windows 防火墙第一次运行会弹窗，允许即可，否则只能走中继。
 
 ## 安全
 
@@ -178,7 +221,7 @@ internal/e2e        端到端测试
 
 ## 还没做的
 
-- macOS 的键鼠注入（需要 cgo 调 CGEvent）、Windows 的手柄（需要 ViGEmBus）。
 - HEVC / AV1、HDR、多显示器选择、剪贴板同步、文件传输。
-- 路由器端口映射（UPnP / NAT-PMP）和多中继选择；对称型 NAT 两边都有时只能走中继。
-- 主机作为系统服务运行时，Windows 的 UAC 安全桌面上无法注入输入（Sunshine 需要以 SYSTEM 服务运行才行）。
+- 手柄震动回传。
+- 路由器端口映射（UPnP / NAT-PMP）和多中继选择；两边都是对称型 NAT 时只能走中继。
+- Windows 锁屏、UAC 安全桌面上的抓屏和操作（要像 Sunshine 那样装成系统服务）。

@@ -153,9 +153,11 @@ type linuxInjector struct {
 	lastAbs bool
 	held    heldTracker
 	warnPad bool
+	scroll  scrollAccum
 }
 
-func newInjector(logf func(string, ...any)) Injector {
+func newInjector(opts InjectorOptions) Injector {
+	logf := opts.Logf
 	var keys []uint16
 	for k := uint16(1); k < 0x100; k++ {
 		keys = append(keys, k)
@@ -208,12 +210,13 @@ func (l *linuxInjector) Inject(e *stream.InputEvent) {
 		l.held.set(code, e.Down)
 		l.pointer().emit([3]int32{evKey, int32(code), b2i(e.Down)})
 	case stream.InputScroll:
+		sx, sy := l.scroll.add(e.X, e.Y, 120)
 		var ev [][3]int32
-		if e.Y != 0 {
-			ev = append(ev, [3]int32{evRel, relWheel, notches(e.Y)})
+		if sy != 0 {
+			ev = append(ev, [3]int32{evRel, relWheel, sy})
 		}
-		if e.X != 0 {
-			ev = append(ev, [3]int32{evRel, relHWheel, notches(e.X)})
+		if sx != 0 {
+			ev = append(ev, [3]int32{evRel, relHWheel, sx})
 		}
 		if len(ev) > 0 {
 			l.pointer().emit(ev...)
@@ -230,20 +233,6 @@ func (l *linuxInjector) Inject(e *stream.InputEvent) {
 			exec.Command(p, "type", "--delay", "0", "--", e.Text).Start()
 		}
 	}
-}
-
-// Scroll deltas arrive in 1/120 notches; uinput wants whole notches. Small
-// touchpad deltas are rounded up so they are not lost.
-func notches(v int32) int32 {
-	n := v / 120
-	if n == 0 {
-		if v > 0 {
-			n = 1
-		} else {
-			n = -1
-		}
-	}
-	return n
 }
 
 var padButtons = []struct {

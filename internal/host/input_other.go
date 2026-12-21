@@ -1,8 +1,8 @@
-//go:build !linux && !windows
+//go:build !linux && !windows && !darwin
 
 package host
 
-func newInjector(logf func(string, ...any)) Injector {
-	logf("host: input injection is not implemented on this OS yet; the stream is view-only")
-	return nopInjector{logf}
+func newInjector(opts InjectorOptions) Injector {
+	opts.Logf("host: input injection is not implemented on this OS yet; the stream is view-only")
+	return nopInjector{opts.Logf}
 }
