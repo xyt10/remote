@@ -59,6 +59,20 @@ else
   sudo defaults write /Library/Preferences/com.apple.loginwindow SHOWFULLNAME -bool true
   sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true
   cp "$exe" /Users/Shared/remote-bin
+  # Which event sources work on the sign-in screen (internal/host).
+  go test -c -o /Users/Shared/probe ./internal/host
+  sudo sqlite3 "$db" "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags) values ('kTCCServiceAccessibility', '/Users/Shared/probe', 1, 2, 4, 1, 0, 'UNUSED', 0)"
+  sudo tee /Library/LaunchAgents/remote.probe.plist >/dev/null <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>remote.probe</string>
+<key>ProgramArguments</key><array><string>/Users/Shared/probe</string><string>-test.run=^TestEventSources$</string><string>-test.v</string></array>
+<key>LimitLoadToSessionType</key><string>LoginWindow</string>
+<key>RunAtLoad</key><true/>
+<key>StandardOutPath</key><string>/Library/Logs/probe.log</string>
+<key>StandardErrorPath</key><string>/Library/Logs/probe.log</string>
+</dict></plist>
+PLIST
   ls -l /Library/LaunchAgents/com.remote.host.login.plist "/Library/Application Support/Remote"
 fi
 go test -count=1 -v -timeout 12m -run TestInstalledHost ./internal/e2e
@@ -80,6 +94,8 @@ else
   # What it is doing, if it is still there.
   if [ $result != 0 ]; then ps aux | grep -i "[f]fmpeg\|[l]ogin-host"; for p in $(pgrep -f "remote login-host"); do sudo sample $p 1 -mayDie 2>/dev/null | sed -n '/^Call graph/,/^Total number/p' | awk '/^ +[0-9]+ Thread_/ { if (b ~ /SkyLight|CoreGraphics|HIServices|mach_msg/) printf "%s", b; b = "" } { b = b substr($0, 1, 200) "\n" }' | head -200; done; sudo pkill -QUIT -f login-host; sleep 2; fi
   sudo cat /Library/Logs/remote-host-login.log /Library/Logs/remote-host-login.log.crash
+  echo "-- event sources"
+  sudo cat /Library/Logs/probe.log
   echo "-- second user"
   sudo cat /Users/remotetest/Library/Logs/remote-host.log
 fi
