@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Install the host on a CI runner the way a user would, then connect to it
+# (internal/e2e TestInstalledHost). Leaves the screen locked.
+set -uo pipefail
+export REMOTE_CONTROL=http://127.0.0.1:7470 REMOTE_AUTHKEY=ci-key REMOTE_INSTALLED_HOST=1
+exe=./remote-bin
+[ "$RUNNER_OS" = Windows ] && exe=./remote-bin.exe
+# The release build: ffmpeg and the drivers come out of the program.
+scripts/deps.sh "$(go env GOOS)" "$(go env GOARCH)" internal/bundle/assets || exit 1
+CGO_ENABLED=0 go build -tags bundle -o "$exe" ./cmd/remote || exit 1
+"$exe" coord -listen 127.0.0.1:7470 -authkey "$REMOTE_AUTHKEY" -state "$RUNNER_TEMP/coord" &
+sleep 2
+echo "== install"
+"$exe" install host -encoder libx264
+echo "exit code $?"
+sleep 5
+if [ "$RUNNER_OS" = macOS ]; then
+  # A fresh install has no permissions. The host must have asked for them,
+  # and start afresh when they are switched on; do what the user would do in
+  # System Settings (this machine is thrown away after the run).
+  log=~/Library/Logs/remote-host.log
+  codesign -dv ~/Applications/Remote.app 2>&1
+  grep -q '没有「屏幕录制」权限' "$log" || { echo "the host did not ask for permission"; failed=1; }
+  screencapture -x "$REMOTE_DESKTOP_OUT/permission-prompt.png" && sips -s format jpeg "$REMOTE_DESKTOP_OUT/permission-prompt.png" --out "$REMOTE_DESKTOP_OUT/permission-prompt.jpg" >/dev/null
+  db="/Library/Application Support/com.apple.TCC/TCC.db"
+  sudo sqlite3 "$db" "select service, client, client_type, auth_value from access where client like '%remote%'"
+  for s in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+    sudo sqlite3 "$db" "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags) values ('$s', 'io.github.xyt10.remote', 0, 2, 4, 1, 0, 'UNUSED', 0)"
+  done
+  sudo killall tccd
+  for _ in $(seq 20); do grep -q 重新启动以生效 "$log" && break; sleep 1; done
+  sleep 5
+fi
+# A password this script knows, for unlocking the screen from afar (the
+# machine and its user are thrown away after the run).
+pw="Rd7-$(openssl rand -hex 4)"
+echo "::add-mask::$pw"
+if [ "$RUNNER_OS" = Windows ]; then
+  net.exe user "$USERNAME" "$pw" && export REMOTE_TEST_PASSWORD=$pw
+  # The administrator prompt picks one of the administrators by itself.
+  for u in $(powershell.exe -NoProfile -Command 'Get-LocalUser | Where-Object Enabled | Where-Object { (Get-LocalGroupMember -SID S-1-5-32-544).SID -contains $_.SID } | ForEach-Object Name' | tr -d '\r'); do
+    echo "administrator $u"
+    net.exe user "$u" "$pw"
+  done
+  # The runner signs in by itself with the old password.
+  for v in AutoAdminLogon ForceAutoLogon; do
+    MSYS_NO_PATHCONV=1 reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' /v $v /t REG_SZ /d 0 /f >/dev/null
+  done
+  sc.exe qc RemoteHost | grep START_TYPE
+  sc.exe qc RemoteHost | grep -q AUTO_START || { echo "the service does not start with Windows"; failed=1; }
+else
+  # Nobody knows the user's own password here, and macOS does not let anyone
+  # else change it. The test types this one, which is wrong, to show that it
+  # gets into the password box and is submitted.
+  export REMOTE_TEST_PASSWORD=$pw REMOTE_TEST_PASSWORD_WRONG=1
+  # It is that of another user, though, who signs in later. The sign-in
+  # screen asks for name and password instead of showing pictures to click.
+  sudo sysadminctl -addUser remotetest -fullName "Remote Test" -password "$pw" 2>&1 | grep -v -- ---
+  # No questions about iCloud, Siri and so on at the first sign-in.
+  sudo createhomedir -c -u remotetest
+  sudo -u remotetest -H touch /Users/remotetest/.skipbuddy
+  for k in DidSeeCloudSetup DidSeeSiriSetup DidSeePrivacy DidSeeAppearanceSetup DidSeeScreenTime DidSeeTouchIDSetup DidSeeAccessibility DidSeeTermsOfAddress DidSeeIntelligence; do
+    sudo -u remotetest -H defaults write com.apple.SetupAssistant $k -bool true
+  done
+  sudo -u remotetest -H defaults write com.apple.SetupAssistant LastSeenCloudProductVersion "$(sw_vers -productVersion)"
+  sudo -u remotetest -H defaults write com.apple.SetupAssistant LastSeenBuddyBuildVersion "$(sw_vers -buildVersion)"
+  sudo defaults write /Library/Preferences/com.apple.loginwindow SHOWFULLNAME -bool true
+  sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true
+  cp "$exe" /Users/Shared/remote-bin
+  ls -l /Library/LaunchAgents/com.remote.host.login.plist "/Library/Application Support/Remote"
+fi
+go test -count=1 -v -timeout 12m -run TestInstalledHost ./internal/e2e
+result=$?
+# Small copies of the pictures, readable straight from the job log.
+echo "== pictures"
+for f in "${REMOTE_DESKTOP_OUT:-none}"/*.jpg; do
+  [ -f "$f" ] || continue
+  echo "PICTURE $(basename "$f") $(ffmpeg -loglevel error -i "$f" -vf scale=560:-2 -q:v 9 -f mjpeg - </dev/null | base64 | tr -d '\r\n')"
+done
+echo "== logs"
+if [ "$RUNNER_OS" = Windows ]; then
+  sc.exe query RemoteHost
+  for f in service.log remote.log remote.log.crash; do echo "-- $f"; cat "/c/Program Files/Remote/host/$f"; done
+else
+  launchctl list | grep com.remote
+  cat ~/Library/Logs/remote-host.log
+  echo "-- sign-in screen"
+  # What it is doing, if it is still there.
+  if [ $result != 0 ]; then ps aux | grep -i "[f]fmpeg\|[l]ogin-host"; for p in $(pgrep -f "remote login-host"); do sudo sample $p 1 -mayDie 2>/dev/null | sed -n '/^Call graph/,/^Total number/p' | awk '/^ +[0-9]+ Thread_/ { if (b ~ /SkyLight|CoreGraphics|HIServices|mach_msg/) printf "%s", b; b = "" } { b = b substr($0, 1, 200) "\n" }' | head -200; done; sudo pkill -QUIT -f login-host; sleep 2; fi
+  sudo cat /Library/Logs/remote-host-login.log /Library/Logs/remote-host-login.log.crash
+  echo "-- second user"
+  sudo cat /Users/remotetest/Library/Logs/remote-host.log
+fi
+echo "== uninstall"
+"$exe" uninstall host || result=1
+if [ -e /Library/LaunchAgents/com.remote.host.login.plist ]; then echo "the part for the sign-in screen is still there"; result=1; fi
+kill %1
+[ -n "${failed:-}" ] && result=1
+exit $result

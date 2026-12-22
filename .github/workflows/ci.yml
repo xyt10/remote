@@ -19,12 +19,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, windows-11-arm, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       # The race detector needs cgo; release builds do not use it.
-      CGO_ENABLED: "1"
+      CGO_ENABLED: ${{ matrix.os == 'windows-11-arm' && '0' || '1' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -37,20 +37,116 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Install ffmpeg (macOS)
         if: runner.os == 'macOS'
-        run: brew install ffmpeg
+        # The ffmpeg that release builds carry.
+        run: |
+          scripts/deps.sh darwin "$(go env GOARCH)" "$RUNNER_TEMP/assets"
+          gunzip -c "$RUNNER_TEMP/assets/ffmpeg.gz" > "$RUNNER_TEMP/ffmpeg"
+          sudo mkdir -p /usr/local/bin
+          sudo install -m 755 "$RUNNER_TEMP/ffmpeg" /usr/local/bin/ffmpeg
+      # Runners have no sound card; this driver gives them one to play to.
+      - name: Install a virtual sound card (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install switchaudio-osx
+          scripts/deps.sh darwin arm64 "$RUNNER_TEMP/assets"
+          gunzip -c "$RUNNER_TEMP/assets/BlackHole2ch.pkg.gz" > "$RUNNER_TEMP/BlackHole2ch.pkg"
+          sudo installer -pkg "$RUNNER_TEMP/BlackHole2ch.pkg" -target /
+          sudo killall coreaudiod || true
+          sleep 5
+          SwitchAudioSource -t output -s "BlackHole 2ch"
+          SwitchAudioSource -a
       - name: Install ffmpeg (Windows)
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
+      # The questions of the very first sign-in cover the whole desktop.
+      - name: Dismiss the first sign-in questions (Windows 11)
+        if: matrix.os == 'windows-11-arm'
+        shell: powershell
+        run: |
+          reg.exe add HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE /v DisablePrivacyExperience /t REG_DWORD /d 1 /f
+          reg.exe add HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced /v StartShownOnUpgrade /t REG_DWORD /d 1 /f
+          Get-Process WWAHost, WebViewHost, UserOOBEBroker, CloudExperienceHostBroker -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName; Stop-Process $_ -Force }
+          # The start menu and an offer to install WSL open by themselves then.
+          Get-CimInstance Win32_StartupCommand | Format-Table Command, Location -Wrap
+          $until = (Get-Date).AddSeconds(60)
+          while ((Get-Date) -lt $until) {
+            Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | ForEach-Object {
+              "$($_.CommandLine), started by $((Get-Process -Id $_.ParentProcessId -ErrorAction SilentlyContinue).ProcessName)"
+              Stop-Process $_.ProcessId -Force -ErrorAction SilentlyContinue
+            }
+            Start-Sleep 2
+          }
+          (New-Object -ComObject WScript.Shell).SendKeys('{ESC}')
+          exit 0
+      # The tests listen on the network, and the question whether they may
+      # covers the desktop. The installed host brings its own rule.
+      - name: No questions from the firewall (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: Set-NetFirewallProfile -All -NotifyOnListen False
+      # Scream, an open source virtual sound card (test-signed: runners
+      # accept that).
+      - name: Install a virtual sound card (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $zip = "$env:RUNNER_TEMP\scream.zip"
+          Invoke-WebRequest https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne 'FA33E25F9A46C61E4E0CD83362C51C3D2A45C6FE4091AAD7507E240E40F1A520') { throw 'checksum mismatch' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\scream"
+          $arch = if ($env:RUNNER_ARCH -eq 'ARM64') { 'arm64' } else { 'x64' }
+          $drv = "$env:RUNNER_TEMP\scream\Install\driver\$arch"
+          # Its own certificate has expired: sign it with one made here.
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=remote CI' -CertStoreLocation Cert:\LocalMachine\My
+          foreach ($name in 'TrustedPublisher', 'Root') {
+            $store = New-Object System.Security.Cryptography.X509Certificates.X509Store $name, 'LocalMachine'
+            $store.Open('ReadWrite'); $store.Add($cert); $store.Close()
+          }
+          'Scream.sys', 'scream.cat' | ForEach-Object { Set-AuthenticodeSignature "$drv\$_" $cert -HashAlgorithm SHA256 | Format-List Path, Status }
+          & "$env:RUNNER_TEMP\scream\Install\helpers\devcon-$arch.exe" install "$drv\Scream.inf" '*Scream'
+          Set-Service Audiosrv -StartupType Automatic
+          Start-Service Audiosrv
+          Start-Sleep 3
+          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
+          if (-not (Get-CimInstance Win32_SoundDevice | Where-Object Status -eq 'OK')) { 'REMOTE_NO_SOUND_CARD=1' | Out-File $env:GITHUB_ENV -Append -Encoding ascii }
+          exit 0
 
       - name: go vet
         run: go vet ./...
       - name: go test -race
-        run: go test -race -count=1 -timeout 20m ./...
+        # There is no race detector for Windows on ARM.
+        run: go test ${{ matrix.os != 'windows-11-arm' && '-race' || '' }} -count=1 -timeout 20m ./...
       - name: Build and run
         shell: bash
         run: |
           go build -o remote-bin ./cmd/remote
           ./remote-bin version
+
+      # The runners have a real desktop that nobody uses: capture it, move
+      # its mouse and type into an editor.
+      - name: Real desktop (Windows, macOS)
+        if: runner.os != 'Linux'
+        env:
+          REMOTE_DESKTOP_TEST: "1"
+          REMOTE_DESKTOP_OUT: ${{ github.workspace }}/desktop-out
+        run: go test -count=1 -v -timeout 10m -run TestDesktop ./internal/host
+      # The way users run it: installed, started by the system, watched from
+      # another node. The last step: it leaves the screen locked.
+      - name: Installed host (Windows, macOS)
+        if: always() && runner.os != 'Linux'
+        shell: bash
+        env:
+          REMOTE_DESKTOP_OUT: ${{ github.workspace }}/desktop-out
+        run: scripts/ci-installed-host.sh
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os != 'Linux'
+        with:
+          name: desktop-${{ matrix.os }}
+          path: desktop-out
+          if-no-files-found: ignore
+          retention-days: 3
 
   cross:
     name: cross-compile and release builds
@@ -84,4 +180,34 @@ jobs:
         with:
           name: remote-binaries
           path: dist/
+          retention-days: 14
+
+  # Remote.app for the two kinds of Mac, started the way a double click does.
+  mac-app:
+    name: Remote.app
+    needs: cross
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-binaries
+          path: dist
+      - name: Pack
+        run: |
+          scripts/mac-app.sh dist/remote-darwin-arm64 Remote-mac-apple-silicon.zip
+          scripts/mac-app.sh dist/remote-darwin-amd64 Remote-mac-intel.zip
+      - name: Start it
+        run: |
+          mkdir try && ditto -x -k Remote-mac-apple-silicon.zip try
+          open -n try/Remote.app --args start -open=false -ui 127.0.0.1:47991 -idle 5s
+          for _ in $(seq 40); do curl -fs http://127.0.0.1:47991/ -o page.html && break; sleep 0.5; done
+          grep -q '<title>Remote</title>' page.html
+          sleep 12
+          if curl -fs http://127.0.0.1:47991/ -o /dev/null; then echo "still running"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-mac-app
+          path: Remote-mac-*.zip
           retention-days: 14

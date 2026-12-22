@@ -72,6 +72,9 @@ dialog p { color: var(--muted); font-size: 13.5px; }
 #pin { width: 100%; font: 600 30px ui-monospace, monospace; letter-spacing: 14px; text-align: center; }
 .err { color: var(--bad) !important; min-height: 1.4em; margin: 8px 0 0; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.notice { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: min(560px, 86vw); padding: 16px 20px;
+  background: rgba(22,25,32,.94); border: 1px solid var(--line); border-radius: 12px; font-size: 14.5px; line-height: 1.7; white-space: pre-line; pointer-events: none; }
+.notice[hidden] { display: none; }
 .toast { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); max-width: 80vw; padding: 8px 16px;
   background: rgba(22,25,32,.92); border: 1px solid var(--line); border-radius: 10px; font-size: 13.5px; pointer-events: none; }
 .toast[hidden] { display: none; }

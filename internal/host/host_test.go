@@ -158,7 +158,7 @@ func TestKeyframeRequestWhileStarting(t *testing.T) {
 		t.Skip(err)
 	}
 	defer cmd.Process.Kill()
-	v := &ffmpegVideo{cfg: FFmpegConfig{Logf: testLogf(t)}, cmd: cmd}
+	v := &ffmpegVideo{cfg: FFmpegConfig{Logf: testLogf(t)}, proc: &captureProc{kill: func() { cmd.Process.Kill() }}}
 	v.RequestKeyframe()
 	if v.restarting || !v.lastRestart.IsZero() {
 		t.Fatal("encoder restarted before its first frame")
@@ -257,7 +257,7 @@ func TestCaptureArgsDisplay(t *testing.T) {
 	}
 	t.Setenv("DISPLAY", ":1")
 	d := &display{Display: stream.Display{X: 1920, Y: 0, W: 2560, H: 1440}}
-	args, err := captureArgs("ffmpeg", "auto", 60, d)
+	args, err := captureArgs(&FFmpegConfig{disp: d}, 60)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestCaptureArgsDisplay(t *testing.T) {
 	if want := "-f x11grab -framerate 60 -draw_mouse 1 -video_size 2560x1440 -i :1+1920,0"; got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
-	args, _ = captureArgs("ffmpeg", "auto", 30, nil)
+	args, _ = captureArgs(&FFmpegConfig{Capture: "auto"}, 30)
 	if got := strings.Join(args, " "); got != "-f x11grab -framerate 30 -draw_mouse 1 -i :1" {
 		t.Fatalf("default: %s", got)
 	}

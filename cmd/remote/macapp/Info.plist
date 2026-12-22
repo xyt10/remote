@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.xyt10.remote</string>
+	<key>CFBundleName</key>
+	<string>Remote</string>
+	<key>CFBundleDisplayName</key>
+	<string>Remote</string>
+	<key>CFBundleExecutable</key>
+	<string>remote</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>把这台 Mac 播放的声音传给正在远程控制它的设备。</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>把这台 Mac 播放的声音传给正在远程控制它的设备。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>和你的其他设备直接连接。</string>
+</dict>
+</plist>

@@ -5,6 +5,7 @@ package host
 import (
 	"fmt"
 	"sync"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
 )
@@ -23,13 +24,13 @@ var (
 	cgOnce sync.Once
 	cgErr  error
 
-	cgEventSourceCreate             func(state int32) uintptr
 	cgEventCreateKeyboardEvent      func(src uintptr, key uint16, down bool) uintptr
 	cgEventCreateMouseEvent         func(src uintptr, typ uint32, pt cgPoint, button uint32) uintptr
 	cgEventCreateScrollWheelEvent2  func(src uintptr, units uint32, count uint32, w1, w2, w3 int32) uintptr
 	cgEventCreate                   func(src uintptr) uintptr
 	cgEventGetLocation              func(ev uintptr) cgPoint
 	cgEventPost                     func(tap uint32, ev uintptr)
+	cgPostKeyboardEvent             func(char, key uint16, down bool) int32
 	cgEventSetIntegerValueField     func(ev uintptr, field uint32, v int64)
 	cgEventSetFlags                 func(ev uintptr, flags uint64)
 	cgEventSetType                  func(ev uintptr, typ uint32)
@@ -72,7 +73,8 @@ func loadCG() error {
 			cgErr = err
 			return
 		}
-		purego.RegisterLibFunc(&cgEventSourceCreate, cg, "CGEventSourceCreate")
+		purego.RegisterLibFunc(&cgPostKeyboardEvent, cg, "CGPostKeyboardEvent")
+		registerPost(cg)
 		purego.RegisterLibFunc(&cgEventCreateKeyboardEvent, cg, "CGEventCreateKeyboardEvent")
 		purego.RegisterLibFunc(&cgEventCreateMouseEvent, cg, "CGEventCreateMouseEvent")
 		purego.RegisterLibFunc(&cgEventCreateScrollWheelEvent2, cg, "CGEventCreateScrollWheelEvent2")
@@ -194,3 +196,7 @@ func postMediaKey(keyType int64, down bool) error {
 	cgEventPost(0, cg)
 	return nil
 }
+
+// ptrTo turns the address of a variable that holds an address from the
+// system into a pointer to a Go pointer.
+func ptrTo(p *uintptr) unsafe.Pointer { return unsafe.Pointer(p) }

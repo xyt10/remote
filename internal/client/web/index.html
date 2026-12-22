@@ -66,13 +66,14 @@
   <div class="keys-menu" id="keysMenu" hidden></div>
   <div class="stats" id="stats" hidden></div>
   <div class="status" id="status"></div>
+  <div class="notice" id="notice" hidden></div>
   <div class="toast" id="toast" hidden></div>
 </div>
 
 <dialog id="pinDialog">
   <form method="dialog" id="pinForm">
     <h3>与 <span id="pinHost"></span> 配对</h3>
-    <p>主机上会显示一个 4 位 PIN（主机终端日志，或主机的管理页 <code>http://127.0.0.1:47990</code>）。在这里输入它：</p>
+    <p>主机的屏幕上会弹出一个 4 位 PIN（也能在主机的管理页 <code>http://127.0.0.1:47990</code> 看到）。在这里输入它：</p>
     <input id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}" required>
     <p class="err" id="pinErr"></p>
     <div class="actions">

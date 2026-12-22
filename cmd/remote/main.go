@@ -38,13 +38,14 @@ var version = "dev"
 
 const usage = `remote %s — 自托管远程桌面（组网 + 串流 + 客户端）
 
-用法:
+用法（双击程序，或者用 remote start，可以在网页里完成设置）:
+  remote start            打开设置网页：加入网络、安装主机、打开客户端
   remote coord  [flags]   运行协调服务器（放在一台有公网 IP 的机器上，类似 Tailscale 控制面 + DERP 中继）
   remote host   [flags]   在被控电脑上运行：抓屏、编码、串流、注入键鼠（类似 Sunshine）
   remote client [flags]   在你手边的电脑上运行：浏览器里看画面、操作（类似 Moonlight）
   remote peers  [flags]   列出网络里的设备和连接路径
   remote setup            在被控电脑上运行一次：准备内置的 ffmpeg、安装需要的驱动（手柄、声音、键鼠权限）
-  remote install host|client [flags]   设为登录后自动运行（参数同上）
+  remote install host|client [flags]   设为自动运行（Windows 主机装成系统服务，开机即可用；参数同上）
   remote uninstall host|client         取消自动运行
   remote licenses         内置第三方程序的许可证和源码地址
   remote version
@@ -56,6 +57,9 @@ func main() {
 	os.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true")
 	log.SetFlags(log.Ltime)
 	if len(os.Args) < 2 {
+		os.Args = append(os.Args, clickArgs()...)
+	}
+	if len(os.Args) < 2 {
 		fmt.Fprintf(os.Stderr, usage, version)
 		os.Exit(2)
 	}
@@ -63,6 +67,8 @@ func main() {
 	defer stop()
 	var err error
 	switch os.Args[1] {
+	case "start":
+		err = runStart(ctx, os.Args[2:])
 	case "coord":
 		err = runCoord(ctx, os.Args[2:])
 	case "host":
@@ -77,6 +83,24 @@ func main() {
 		err = runUninstall(os.Args[2:])
 	case "autostart":
 		err = runAutostart(ctx, os.Args[2:])
+	// The Windows service (service_windows.go); not for typing by hand.
+	case "install-service":
+		err = runInstallService(os.Args[2:])
+	case "uninstall-service":
+		err = runUninstallService()
+	case "service":
+		err = runService()
+	case "check-permissions": // macOS, see permissions_darwin.go
+		os.Exit(checkPermissions())
+	// The sign-in screen of a Mac (login_darwin.go).
+	case "install-login":
+		err = runInstallLogin(os.Args[2:])
+	case "uninstall-login":
+		err = runUninstallLogin()
+	case "login-host":
+		err = runLoginHost(ctx)
+	case "service-worker":
+		err = runServiceWorker(ctx)
 	case "setup":
 		err = runSetup(os.Args[2:])
 	case "licenses":
@@ -112,8 +136,9 @@ type nodeFlags struct {
 
 func (n *nodeFlags) register(fs *flag.FlagSet, role string, port int) {
 	hn, _ := os.Hostname()
-	fs.StringVar(&n.control, "control", os.Getenv("REMOTE_CONTROL"), "协调服务器地址，如 http://1.2.3.4:7470（或 $REMOTE_CONTROL）")
-	fs.StringVar(&n.authKey, "authkey", os.Getenv("REMOTE_AUTHKEY"), "加入网络用的密钥（或 $REMOTE_AUTHKEY）")
+	control, authKey := joinDefaults()
+	fs.StringVar(&n.control, "control", control, "协调服务器地址，如 http://1.2.3.4:7470，或协调服务器显示的加入码（或 $REMOTE_CONTROL）")
+	fs.StringVar(&n.authKey, "authkey", authKey, "加入网络用的密钥，加入码里已经有（或 $REMOTE_AUTHKEY）")
 	fs.StringVar(&n.name, "name", hn, "本设备在网络里的名字")
 	fs.StringVar(&n.state, "state", defaultStateDir(role), "状态目录（设备密钥、配对记录）")
 	fs.IntVar(&n.port, "port", port, "本地 UDP 端口（0 = 随机）")
@@ -122,11 +147,9 @@ func (n *nodeFlags) register(fs *flag.FlagSet, role string, port int) {
 }
 
 func (n *nodeFlags) start(ctx context.Context, isHost bool) (*mesh.Node, error) {
+	n.control, n.authKey = normalizeControl(n.control, n.authKey)
 	if n.control == "" || n.authKey == "" {
 		return nil, errors.New("需要 -control 和 -authkey（协调服务器启动时会打印）")
-	}
-	if !strings.Contains(n.control, "://") {
-		n.control = "http://" + n.control
 	}
 	return mesh.Start(ctx, mesh.Config{
 		ControlURL: n.control, AuthKey: n.authKey, Name: n.name, StateDir: n.state,
@@ -166,9 +189,24 @@ func runCoord(ctx context.Context, args []string) error {
 	if *cert != "" {
 		scheme = "https"
 	}
-	log.Printf("coord: auth key: %s", *authKey)
-	log.Printf("coord: 让设备加入： remote host -control %s://<本机公网IP>%s -authkey %s", scheme, portOf(*listen), *authKey)
+	log.Printf("coord: 加入码（在每台设备上双击 remote，填进去；它等于进入网络的钥匙，别公开）：")
+	log.Printf("coord:     %s://<这台机器的 IP 或域名>%s#%s", scheme, portOf(*listen), *authKey)
+	for _, ip := range lanAddrs() {
+		log.Printf("coord:     局域网内： %s://%s%s#%s", scheme, ip, portOf(*listen), *authKey)
+	}
+	log.Printf("coord: 或者用命令行： remote host -control %s://<IP>%s -authkey %s", scheme, portOf(*listen), *authKey)
 	return srv.ListenAndServe(ctx, *listen, *cert, *keyFile)
+}
+
+// lanAddrs lists this machine's private IPv4 addresses.
+func lanAddrs() (out []string) {
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsPrivate() {
+			out = append(out, n.IP.String())
+		}
+	}
+	return out
 }
 
 func portOf(listen string) string {
@@ -182,10 +220,11 @@ func portOf(listen string) string {
 type hostOpts struct {
 	nf                                     nodeFlags
 	ffmpeg, capture, encoder, audio, admin string
-	pointer, filesDir                      string
+	pointer, filesDir, awake               string
 	gop                                    time.Duration
 	fec                                    int
 	noInput, noClipboard, noFiles          bool
+	signIn                                 bool // on the sign-in screen of a Mac
 }
 
 func hostFlagSet(o *hostOpts) *flag.FlagSet {
@@ -202,6 +241,7 @@ func hostFlagSet(o *hostOpts) *flag.FlagSet {
 	fs.BoolVar(&o.noClipboard, "no-clipboard", false, "关闭剪贴板同步")
 	fs.BoolVar(&o.noFiles, "no-files", false, "关闭文件传输（浏览/下载主机文件、上传文件到主机）")
 	fs.StringVar(&o.filesDir, "files-dir", "", "上传的文件存到哪里（默认：用户的“下载”文件夹）")
+	fs.StringVar(&o.awake, "awake", host.AwakeStream, "防休眠：stream（有人在看时不休眠、不关屏）、always（接电源时一直不休眠，随时能连上）、off")
 	fs.StringVar(&o.pointer, "pointer-region", "screen", "Windows：绝对鼠标坐标对应 screen（主屏幕，默认抓的就是它）或 desktop（自定义抓整个虚拟桌面时）")
 	return fs
 }
@@ -236,8 +276,19 @@ func flagSetFor(role string) *flag.FlagSet {
 func runHost(ctx context.Context, args []string) error {
 	var o hostOpts
 	hostFlagSet(&o).Parse(args)
-	nf := &o.nf
+	switch o.awake {
+	case host.AwakeStream, host.AwakeAlways, host.AwakeOff:
+	default:
+		return fmt.Errorf("-awake 只能是 stream、always 或 off，不能是 %q", o.awake)
+	}
 
+	askPermissions(ctx, !o.noInput)
+	return serveInTurn(ctx, &o)
+}
+
+// serveHost runs the host until ctx ends.
+func serveHost(ctx context.Context, o *hostOpts) error {
+	nf := &o.nf
 	node, err := nf.start(ctx, true)
 	if err != nil {
 		return err
@@ -253,6 +304,9 @@ func runHost(ctx context.Context, args []string) error {
 		NoFiles:       o.noFiles,
 		FilesDir:      o.filesDir,
 		PointerRegion: o.pointer,
+		Awake:         o.awake,
+		ShowPIN:       !o.signIn,
+		SignIn:        o.signIn,
 		Logf:          log.Printf,
 	})
 	if err != nil {
@@ -274,6 +328,11 @@ func runHost(ctx context.Context, args []string) error {
 func runClient(ctx context.Context, args []string) error {
 	var o clientOpts
 	clientFlagSet(&o).Parse(args)
+	return serveClient(ctx, &o, nil)
+}
+
+// serveClient runs the client; wrap, if set, gets to see its web requests.
+func serveClient(ctx context.Context, o *clientOpts, wrap func(http.Handler) http.Handler) error {
 	nf := &o.nf
 
 	node, err := nf.start(ctx, false)
@@ -286,7 +345,11 @@ func runClient(ctx context.Context, args []string) error {
 		return err
 	}
 	c := client.New(node, log.Printf)
-	srv := &http.Server{Handler: c.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	h := c.Handler()
+	if wrap != nil {
+		h = wrap(h)
+	}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	go func() { <-ctx.Done(); srv.Close() }()
 	url := "http://" + ln.Addr().String() + "/"
 	if o.connect != "" {
@@ -312,15 +375,14 @@ func runClient(ctx context.Context, args []string) error {
 // peer.
 func runPeers(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("peers", flag.ExitOnError)
-	control := fs.String("control", os.Getenv("REMOTE_CONTROL"), "协调服务器地址（或 $REMOTE_CONTROL）")
-	authKey := fs.String("authkey", os.Getenv("REMOTE_AUTHKEY"), "加入网络用的密钥（或 $REMOTE_AUTHKEY）")
+	defControl, defKey := joinDefaults()
+	control := fs.String("control", defControl, "协调服务器地址或加入码（或 $REMOTE_CONTROL）")
+	authKey := fs.String("authkey", defKey, "加入网络用的密钥（或 $REMOTE_AUTHKEY）")
 	ui := fs.String("ui", "127.0.0.1:47989", "本机客户端的网页地址（在运行时显示连接路径）")
 	fs.Parse(args)
+	*control, *authKey = normalizeControl(*control, *authKey)
 	if *control == "" || *authKey == "" {
 		return errors.New("需要 -control 和 -authkey（协调服务器启动时会打印）")
-	}
-	if !strings.Contains(*control, "://") {
-		*control = "http://" + *control
 	}
 	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

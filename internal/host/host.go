@@ -41,7 +41,12 @@ type Config struct {
 	// PointerRegion: see InjectorOptions.
 	PointerRegion string
 	Injector      Injector // overrides the platform injector (tests)
-	Logf          func(string, ...any)
+	// Awake: AwakeStream (default), AwakeAlways or AwakeOff.
+	Awake string
+	// ShowPIN shows pairing PINs on this computer's screen, too.
+	ShowPIN bool
+	SignIn  bool // see InjectorOptions
+	Logf    func(string, ...any)
 }
 
 // Host serves streams.
@@ -62,6 +67,7 @@ type Host struct {
 	inputOwner *quic.Conn   // connection whose input was injected last
 	status     atomic.Value // string
 	frameID    atomic.Uint32
+	pinShown   atomic.Bool // a PIN window is open
 }
 
 // New creates a host on a running mesh node.
@@ -105,7 +111,7 @@ func New(node *mesh.Node, cfg Config) (*Host, error) {
 	} else if cfg.NoInput {
 		h.input = nopInjector{}
 	} else {
-		h.input = newInjector(InjectorOptions{Logf: cfg.Logf, PointerRegion: cfg.PointerRegion})
+		h.input = newInjector(InjectorOptions{Logf: cfg.Logf, PointerRegion: cfg.PointerRegion, SignIn: cfg.SignIn})
 	}
 	switch {
 	case cfg.NoClipboard:
@@ -119,6 +125,12 @@ func New(node *mesh.Node, cfg Config) (*Host, error) {
 	}
 	p.notify = func(pp *PendingPIN) {
 		cfg.Logf("host: ==== pairing request from %q: PIN %s (valid 2 minutes) ====", pp.Name, pp.PIN)
+		if cfg.ShowPIN && h.pinShown.CompareAndSwap(false, true) {
+			go func() {
+				defer h.pinShown.Store(false)
+				h.showPINs()
+			}()
+		}
 	}
 	h.status.Store("idle")
 	return h, nil
@@ -177,6 +189,20 @@ func (h *Host) Serve(ctx context.Context) error {
 	defer ln.Close()
 	defer h.input.Close()
 	go func() { <-ctx.Done(); ln.Close() }()
+	if h.cfg.Awake == AwakeAlways {
+		defer keepReachable()()
+	}
+	// Say goodbye before the network goes, so the clients know at once.
+	var conns sync.WaitGroup
+	defer func() {
+		done := make(chan struct{})
+		go func() { conns.Wait(); close(done) }()
+		select {
+		case <-done:
+			time.Sleep(50 * time.Millisecond) // QUIC sends on its own time
+		case <-time.After(3 * time.Second):
+		}
+	}()
 	h.cfg.Logf("host: ready, waiting for clients")
 	for {
 		c, err := ln.Accept(ctx)
@@ -186,7 +212,8 @@ func (h *Host) Serve(ctx context.Context) error {
 			}
 			return err
 		}
-		go h.serveConn(ctx, c)
+		conns.Add(1)
+		go func() { defer conns.Done(); h.serveConn(ctx, c) }()
 	}
 }
 
@@ -203,6 +230,12 @@ func (h *Host) features() []string {
 	}
 	if !h.cfg.NoInput && canTypeText() {
 		f = append(f, stream.FeatureText)
+	}
+	if isService() {
+		f = append(f, stream.FeatureSecure)
+	}
+	if !h.cfg.NoInput && canSecureAttention() {
+		f = append(f, stream.FeatureSAS)
 	}
 	return f
 }
@@ -403,6 +436,7 @@ func (h *Host) serveInput(ctx context.Context, c *quic.Conn, peer key.Public) {
 // ---- streaming session ----
 
 type session struct {
+	sleep  func() // lets the computer sleep again
 	name   string
 	conn   *quic.Conn
 	ctrl   *ctrlWriter
@@ -428,6 +462,10 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 	if ds, ok := h.input.(displaySetter); ok {
 		ds.setDisplay(fc.disp)
 	}
+	fc.notice = func(code string) { ctrl.send(&stream.Msg{Type: stream.MsgNotice, Action: code}) }
+	if _, off := h.input.(nopInjector); auto && !off && !InputAllowed() {
+		fc.notice(NoticeInputPermission)
+	}
 	var video VideoSource
 	var err error
 	switch p.Codec {
@@ -439,7 +477,7 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 	case "jpeg":
 		switch test := fc.Capture == "test"; {
 		case test || nativeScreenshot:
-			video = startJPEGVideo(p, test, fc.disp, h.cfg.Logf)
+			video = startJPEGVideo(p, test, fc.disp, fc.notice, h.cfg.Logf)
 		case h.hasFF:
 			video, err = startFFmpegJPEG(fc, p)
 		default:
@@ -461,6 +499,11 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 	}
 	ctx, cancel := context.WithCancel(c.Context())
 	s := &session{name: name, conn: c, ctrl: ctrl, video: video, audio: audio, cancel: cancel, done: make(chan struct{})}
+
+	s.sleep = func() {}
+	if h.cfg.Awake != AwakeOff {
+		s.sleep = keepScreenOn()
+	}
 
 	h.mu.Lock()
 	old := h.active
@@ -485,6 +528,7 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 
 func (h *Host) stopSession(s *session) {
 	s.cancel()
+	s.sleep()
 	s.video.Close()
 	if s.audio != nil {
 		s.audio.Close()
@@ -578,6 +622,14 @@ func (h *Host) action(from, a string) {
 		h.cfg.Logf("host: %s locked the screen", from)
 		if err := lockScreen(); err != nil {
 			h.cfg.Logf("host: lock screen: %v", err)
+		}
+	case stream.ActionSAS:
+		if h.cfg.NoInput {
+			return
+		}
+		h.cfg.Logf("host: %s pressed Ctrl+Alt+Del", from)
+		if err := secureAttention(); err != nil {
+			h.cfg.Logf("host: %v", err)
 		}
 	}
 }

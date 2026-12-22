@@ -45,7 +45,7 @@ func captureRect(d *display) (image.Rectangle, bool) {
 	return image.Rectangle{}, false
 }
 
-func startJPEGVideo(p stream.VideoParams, test bool, d *display, logf func(string, ...any)) *jpegVideo {
+func startJPEGVideo(p stream.VideoParams, test bool, d *display, notice func(string), logf func(string, ...any)) *jpegVideo {
 	ctx, cancel := context.WithCancel(context.Background())
 	v := &jpegVideo{out: make(chan *encodedFrame, 2), cancel: cancel}
 	fps := p.FPS
@@ -61,7 +61,12 @@ func startJPEGVideo(p stream.VideoParams, test bool, d *display, logf func(strin
 		t := time.NewTicker(time.Second / time.Duration(fps))
 		defer t.Stop()
 		var buf bytes.Buffer
-		n := 0
+		n, failures := 0, 0
+		// Which desktop is captured is a property of the OS thread. The
+		// thread is not reused: it ends with this goroutine.
+		runtime.LockOSThread()
+		var follow desktopFollower
+		defer follow.close()
 		for {
 			select {
 			case <-ctx.Done():
@@ -72,6 +77,10 @@ func startJPEGVideo(p stream.VideoParams, test bool, d *display, logf func(strin
 			if test {
 				img = testPattern(n, 1280, 720)
 			} else {
+				if !waitForDesktop(ctx, notice) {
+					return
+				}
+				follow.sync()
 				var shot *image.RGBA
 				var err error
 				if r, ok := captureRect(d); ok {
@@ -80,12 +89,23 @@ func startJPEGVideo(p stream.VideoParams, test bool, d *display, logf func(strin
 					shot, err = screenshot.CaptureDisplay(0)
 				}
 				if err != nil {
+					// Expected for a moment while the resolution or the
+					// desktop (lock screen, UAC prompt) changes.
+					if failures++; failures < 10 {
+						select {
+						case <-ctx.Done():
+							return
+						case <-time.After(300 * time.Millisecond):
+						}
+						continue
+					}
 					v.mu.Lock()
 					v.err = err
 					v.mu.Unlock()
 					logf("host: screen capture failed: %v", err)
 					return
 				}
+				failures = 0
 				img = shot
 			}
 			n++

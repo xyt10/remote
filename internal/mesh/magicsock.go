@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
 	"time"
 
@@ -65,6 +66,8 @@ type Conn struct {
 
 	recv      chan packet
 	closed    chan struct{}
+	readStop  chan struct{}
+	stopOnce  sync.Once
 	closeOnce sync.Once
 
 	mu       sync.Mutex
@@ -84,15 +87,16 @@ type Conn struct {
 
 func newConn(priv key.Private, udp *net.UDPConn, logf func(string, ...any)) *Conn {
 	c := &Conn{
-		priv:   priv,
-		pub:    priv.Public(),
-		udp:    udp,
-		logf:   logf,
-		recv:   make(chan packet, 1024),
-		closed: make(chan struct{}),
-		peers:  map[key.Public]*peerState{},
-		byEP:   map[netip.AddrPort]key.Public{},
-		pings:  map[disco.TxID]pendingPing{},
+		priv:     priv,
+		pub:      priv.Public(),
+		udp:      udp,
+		logf:     logf,
+		recv:     make(chan packet, 1024),
+		closed:   make(chan struct{}),
+		readStop: make(chan struct{}),
+		peers:    map[key.Public]*peerState{},
+		byEP:     map[netip.AddrPort]key.Public{},
+		pings:    map[disco.TxID]pendingPing{},
 	}
 	go c.readUDP()
 	go c.heartbeat()
@@ -105,6 +109,8 @@ func (c *Conn) ReadFrom(b []byte) (int, net.Addr, error) {
 	select {
 	case p := <-c.recv:
 		return copy(b, p.b), PeerAddr{p.from}, nil
+	case <-c.readStop:
+		return 0, nil, os.ErrDeadlineExceeded
 	case <-c.closed:
 		return 0, nil, net.ErrClosed
 	}
@@ -152,9 +158,17 @@ func (c *Conn) Close() error {
 	return nil
 }
 
+// SetReadDeadline only knows a time in the past, which is how QUIC stops
+// reading for good when it closes.
+func (c *Conn) SetReadDeadline(t time.Time) error {
+	if !t.IsZero() && !t.After(time.Now()) {
+		c.stopOnce.Do(func() { close(c.readStop) })
+	}
+	return nil
+}
+
 func (c *Conn) LocalAddr() net.Addr                { return PeerAddr{c.pub} }
 func (c *Conn) SetDeadline(t time.Time) error      { return nil }
-func (c *Conn) SetReadDeadline(t time.Time) error  { return nil }
 func (c *Conn) SetWriteDeadline(t time.Time) error { return nil }
 
 // ---- peers ----

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -21,9 +23,12 @@ import (
 //
 //	Linux    a systemd user unit tied to the graphical session
 //	macOS    a LaunchAgent (runs in the logged-in GUI session, so screen
-//	         capture and input work once the permissions are granted)
-//	Windows  a scheduled task at logon with highest privileges, so the host
-//	         can also control elevated (administrator) windows
+//	         capture and input work once the permissions are granted),
+//	         and for the host a second one for the sign-in screen
+//	         (login_darwin.go), unless -as-user is given
+//	Windows  a service for the host, which also reaches the sign-in screen,
+//	         the lock screen and administrator prompts (service_windows.go);
+//	         for the client, or with -as-user, a scheduled task at logon
 
 func autostartName(role string) string { return "remote-" + role }
 
@@ -34,8 +39,8 @@ func checkRole(args []string) (string, []string, error) {
 	return args[0], args[1:], nil
 }
 
-// completeArgs adds settings that came from the environment, which the
-// autostarted process will not have.
+// completeArgs adds settings that came from the environment or from the start
+// page, which the autostarted process may not see.
 func completeArgs(role string, args []string) []string {
 	has := func(name string) bool {
 		for _, a := range args {
@@ -46,11 +51,13 @@ func completeArgs(role string, args []string) []string {
 		return false
 	}
 	out := append([]string(nil), args...)
-	if !has("control") && os.Getenv("REMOTE_CONTROL") != "" {
-		out = append(out, "-control", os.Getenv("REMOTE_CONTROL"))
+	control, authKey := joinDefaults()
+	if !has("control") && control != "" {
+		out = append(out, "-control", control)
 	}
-	if !has("authkey") && os.Getenv("REMOTE_AUTHKEY") != "" {
-		out = append(out, "-authkey", os.Getenv("REMOTE_AUTHKEY"))
+	// A join code brings its own key.
+	if !has("authkey") && authKey != "" && !slices.ContainsFunc(out, func(a string) bool { return strings.Contains(a, "#") }) {
+		out = append(out, "-authkey", authKey)
 	}
 	if role == "client" && !has("open") {
 		out = append(out, "-open=false")
@@ -63,6 +70,12 @@ func runInstall(args []string) error {
 	if err != nil {
 		return err
 	}
+	asUser := false
+	rest = slices.DeleteFunc(slices.Clone(rest), func(a string) bool {
+		match := a == "-as-user" || a == "--as-user"
+		asUser = asUser || match
+		return match
+	})
 	rest = completeArgs(role, rest)
 	// Validate the flags now rather than failing silently at next login.
 	if err := validateFlags(role, rest); err != nil {
@@ -73,6 +86,13 @@ func runInstall(args []string) error {
 		return err
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
+	if runtime.GOOS == "windows" && role == "host" && !asUser {
+		err := installHostService(rest)
+		if !errors.Is(err, errNoAdmin) {
+			return err
+		}
+		fmt.Println("没有得到管理员权限，改为登录后以普通方式运行：锁屏、登录界面和管理员确认框会看不到。想要完整功能，请重新运行并在确认框里点\"是\"。")
+	}
 	if role == "host" {
 		// Drivers need someone at the machine to approve them; this is the
 		// moment. A missing one only disables that feature.
@@ -84,7 +104,7 @@ func runInstall(args []string) error {
 	case "linux":
 		return installSystemd(role, exe, rest)
 	case "darwin":
-		return installLaunchAgent(role, exe, rest)
+		return installLaunchAgent(role, exe, rest, !asUser)
 	case "windows":
 		return installTask(role, exe, rest)
 	}
@@ -104,11 +124,21 @@ func runUninstall(args []string) error {
 		run("systemctl", "--user", "daemon-reload")
 	case "darwin":
 		plist := launchAgentPath(role)
-		run("launchctl", "unload", "-w", plist)
+		exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d/com.remote.%s", os.Getuid(), role)).Run()
 		os.Remove(plist)
+		if role == "host" {
+			if err := uninstallLoginHost(); err != nil {
+				fmt.Println("登录界面的部分没有删掉:", err)
+			}
+		}
+		removeApp()
 	case "windows":
-		run("schtasks", "/Delete", "/F", "/TN", taskName(role))
-		os.Remove(autostartArgsPath(role))
+		if role == "host" && serviceExists() {
+			if err := uninstallHostService(); err != nil {
+				return err
+			}
+		}
+		removeTask(role)
 	default:
 		return fmt.Errorf("autostart is not supported on %s", runtime.GOOS)
 	}
@@ -122,7 +152,7 @@ func validateFlags(role string, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("参数有误: %w", err)
 	}
-	c, a := fs.Lookup("control").Value.String(), fs.Lookup("authkey").Value.String()
+	c, a := normalizeControl(fs.Lookup("control").Value.String(), fs.Lookup("authkey").Value.String())
 	if c == "" || a == "" {
 		return errors.New("自启需要写明 -control 和 -authkey")
 	}
@@ -199,7 +229,11 @@ func xmlEscape(s string) string {
 	return r.Replace(s)
 }
 
-func installLaunchAgent(role, exe string, args []string) error {
+func installLaunchAgent(role, exe string, args []string, signIn bool) error {
+	exe, err := installApp(exe)
+	if err != nil {
+		return err
+	}
 	home, _ := os.UserHomeDir()
 	logPath := filepath.Join(home, "Library", "Logs", autostartName(role)+".log")
 	var b strings.Builder
@@ -221,6 +255,8 @@ func installLaunchAgent(role, exe string, args []string) error {
 	<true/>
 	<key>ProcessType</key>
 	<string>Interactive</string>
+	<key>AssociatedBundleIdentifiers</key>
+	<string>%s</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
@@ -232,7 +268,7 @@ func installLaunchAgent(role, exe string, args []string) error {
 	<string>%s</string>
 </dict>
 </plist>
-`, role, b.String(), xmlEscape(logPath), xmlEscape(logPath))
+`, role, b.String(), appID, xmlEscape(logPath), xmlEscape(logPath))
 	path := launchAgentPath(role)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -240,16 +276,41 @@ func installLaunchAgent(role, exe string, args []string) error {
 	if err := os.WriteFile(path, []byte(plist), 0o600); err != nil {
 		return err
 	}
-	run("launchctl", "unload", path) // ignore: not loaded yet
-	if err := run("launchctl", "load", "-w", path); err != nil {
-		return fmt.Errorf("launchctl load: %w", err)
+	if role == "host" && signIn {
+		addLoginHost(exe, args)
+	}
+	if err := loadLaunchAgent("com.remote."+role, path); err != nil {
+		return err
 	}
 	fmt.Println("已设为登录后自动运行:", path)
 	fmt.Println("日志:", logPath)
 	if role == "host" {
-		fmt.Println("第一次运行时，请在 系统设置 > 隐私与安全性 里给它「屏幕录制」和「辅助功能」权限，然后 launchctl kickstart -k gui/$(id -u)/com.remote.host")
+		fmt.Println("现在 macOS 会请你在 系统设置 > 隐私与安全性 里给 Remote 打开「屏幕录制」和「辅助功能」，打开后自动生效。")
+		fmt.Println("第一次连接时，配对 PIN 会弹在这台 Mac 的屏幕上，也可以在 http://127.0.0.1:47990 看到。")
 	}
 	return nil
+}
+
+// loadLaunchAgent starts the agent in the user's session on the screen, also
+// when this runs in another one (over SSH). Without such a session it starts
+// at the next login.
+func loadLaunchAgent(label, path string) error {
+	domain := fmt.Sprintf("gui/%d", os.Getuid())
+	exec.Command("launchctl", "bootout", domain+"/"+label).Run() // ignore: not loaded yet
+	exec.Command("launchctl", "enable", domain+"/"+label).Run()
+	var out []byte
+	var err error
+	for range 10 { // refused while the old one is still leaving
+		if out, err = exec.Command("launchctl", "bootstrap", domain, path).CombinedOutput(); err == nil {
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+	if exec.Command("launchctl", "print", domain).Run() != nil {
+		fmt.Println("你现在没有登录到这台 Mac 的桌面，下次登录后自动运行。")
+		return nil
+	}
+	return fmt.Errorf("launchctl bootstrap: %w: %s", err, bytes.TrimSpace(out))
 }
 
 // ---- Windows: scheduled task ----
@@ -314,7 +375,21 @@ func utf16File(s string) []byte {
 	return b
 }
 
+// removeTask stops and deletes the logon task, if there is one.
+func removeTask(role string) {
+	if exec.Command("schtasks", "/Query", "/TN", taskName(role)).Run() != nil {
+		return
+	}
+	exec.Command("schtasks", "/End", "/TN", taskName(role)).Run()
+	run("schtasks", "/Delete", "/F", "/TN", taskName(role))
+	os.Remove(autostartArgsPath(role))
+}
+
 func installTask(role, exe string, args []string) error {
+	exe, err := userProgram(exe)
+	if err != nil {
+		return err
+	}
 	// The command line of a task is limited to 261 characters, so the
 	// arguments live in a file and the task runs `remote autostart <role>`.
 	path := autostartArgsPath(role)
@@ -359,24 +434,27 @@ func runAutostart(ctx context.Context, args []string) error {
 	if err := json.Unmarshal(b, &saved); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(defaultStateDir(role), "remote.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err == nil {
-		log.SetOutput(f)
-		os.Stdout, os.Stderr = f, f
-	}
+	logTo(filepath.Join(defaultStateDir(role), "remote.log"))
 	hideConsole()
-	// Keep going like a service: at logon the network is often not up yet,
-	// and Task Scheduler does not restart a program that exits with an error.
+	keepRunning(ctx, role, func() error {
+		if role == "host" {
+			return runHost(ctx, saved)
+		}
+		return runClient(ctx, saved)
+	})
+	return nil
+}
+
+// keepRunning keeps going like a service: at startup the network is often
+// not up yet, and neither Task Scheduler nor our own service should have to
+// start a new process for that.
+func keepRunning(ctx context.Context, role string, f func() error) {
 	backoff := 5 * time.Second
 	for {
 		start := time.Now()
-		if role == "host" {
-			err = runHost(ctx, saved)
-		} else {
-			err = runClient(ctx, saved)
-		}
+		err := f()
 		if ctx.Err() != nil {
-			return nil
+			return
 		}
 		if time.Since(start) > 5*time.Minute {
 			backoff = 5 * time.Second
@@ -384,7 +462,7 @@ func runAutostart(ctx context.Context, args []string) error {
 		log.Printf("autostart: %s stopped (%v), restarting in %v", role, err, backoff)
 		select {
 		case <-ctx.Done():
-			return nil
+			return
 		case <-time.After(backoff):
 		}
 		backoff = min(backoff*2, time.Minute)

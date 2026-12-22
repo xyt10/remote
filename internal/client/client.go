@@ -320,6 +320,8 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 				st.setRTT(time.Since(time.Unix(0, m.T)))
 			case stream.MsgClipboard:
 				out.json(map[string]any{"type": "clipboard", "text": m.Text})
+			case stream.MsgNotice:
+				out.json(map[string]any{"type": "notice", "notice": m.Action})
 			case stream.MsgError:
 				out.json(map[string]any{"type": "error", "error": m.Error})
 				if m.Error == "another client started streaming" {

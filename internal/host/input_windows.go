@@ -4,8 +4,10 @@ package host
 
 import (
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -20,12 +22,15 @@ import (
 // (as SYSTEM, or elevated for elevated windows). Gamepads use ViGEmBus.
 
 var (
-	user32               = windows.NewLazySystemDLL("user32.dll")
-	procSendInput        = user32.NewProc("SendInput")
-	procGetSystemMetrics = user32.NewProc("GetSystemMetrics")
-	procOpenInputDesktop = user32.NewProc("OpenInputDesktop")
-	procSetThreadDesktop = user32.NewProc("SetThreadDesktop")
-	procCloseDesktop     = user32.NewProc("CloseDesktop")
+	user32        = windows.NewLazySystemDLL("user32.dll")
+	procSendInput = user32.NewProc("SendInput")
+
+	procGetGUIThreadInfo   = user32.NewProc("GetGUIThreadInfo")
+	procSendMessageTimeout = user32.NewProc("SendMessageTimeoutW")
+	procGetSystemMetrics   = user32.NewProc("GetSystemMetrics")
+	procOpenInputDesktop   = user32.NewProc("OpenInputDesktop")
+	procSetThreadDesktop   = user32.NewProc("SetThreadDesktop")
+	procCloseDesktop       = user32.NewProc("CloseDesktop")
 )
 
 const (
@@ -100,19 +105,20 @@ var extendedScan = map[uint16]uint16{
 }
 
 type windowsInjector struct {
-	logf    func(string, ...any)
-	region  string
-	jobs    chan func()
-	quit    chan struct{}
-	once    sync.Once
-	desktop uintptr
+	logf   func(string, ...any)
+	region string
+	jobs   chan func()
+	quit   chan struct{}
+	once   sync.Once
 
 	// Owned by the injection thread.
+	desktop  desktopFollower
 	disp     *display // monitor the pointer is mapped onto (nil: primary)
 	held     heldTracker
 	bus      *vigemBus
 	busErr   error
 	pads     [4]uint32 // ViGEm serials, 0 = not plugged
+	padSince [4]time.Time
 	warnPads bool
 }
 
@@ -124,15 +130,12 @@ func newInjector(opts InjectorOptions) Injector {
 
 func (w *windowsInjector) loop() {
 	runtime.LockOSThread() // SetThreadDesktop is per thread
-	w.attachInputDesktop()
-	defer func() {
-		if w.desktop != 0 {
-			procCloseDesktop.Call(w.desktop)
-		}
-	}()
+	w.desktop.sync()
+	defer w.desktop.close()
 	for {
 		select {
 		case job := <-w.jobs:
+			w.desktop.sync() // lock screen or UAC prompt up, or gone again?
 			job()
 		case <-w.quit:
 			return
@@ -162,29 +165,12 @@ func (w *windowsInjector) wait(job func()) {
 	}
 }
 
-// attachInputDesktop switches this thread to the desktop that currently
-// receives input (Default, Winlogon for the lock screen / UAC, ...).
-func (w *windowsInjector) attachInputDesktop() {
-	const genericAll = 0x10000000
-	h, _, _ := procOpenInputDesktop.Call(0, 0, genericAll)
-	if h == 0 {
-		return
-	}
-	if r, _, _ := procSetThreadDesktop.Call(h); r == 0 {
-		procCloseDesktop.Call(h)
-		return
-	}
-	if w.desktop != 0 {
-		procCloseDesktop.Call(w.desktop)
-	}
-	w.desktop = h
-}
-
 func (w *windowsInjector) send(ptr unsafe.Pointer) {
 	size := unsafe.Sizeof(mouseINPUT{})
 	if r, _, _ := procSendInput.Call(1, uintptr(ptr), size); r == 0 {
 		// Usually ERROR_ACCESS_DENIED after the input desktop changed.
-		w.attachInputDesktop()
+		w.desktop.last = time.Time{}
+		w.desktop.sync()
 		procSendInput.Call(1, uintptr(ptr), size)
 	}
 }
@@ -273,13 +259,7 @@ func (w *windowsInjector) inject(e *stream.InputEvent) {
 			w.sendMouse(mouseInput{mouseData: uint32(e.X), flags: mouseHWheel})
 		}
 	case stream.InputText:
-		for _, u := range syscall.StringToUTF16(e.Text) {
-			if u == 0 {
-				break
-			}
-			w.sendKey(keybdInput{scan: u, flags: keyUnicode})
-			w.sendKey(keybdInput{scan: u, flags: keyUnicode | keyUp})
-		}
+		w.text(e.Text)
 	case stream.InputGamepad:
 		w.gamepad(e)
 	case stream.InputGamepadOff:
@@ -289,6 +269,74 @@ func (w *windowsInjector) inject(e *stream.InputEvent) {
 		}
 	}
 }
+
+// text types text into the window that has the focus.
+func (w *windowsInjector) text(text string) {
+	hwnd := focusedWindow()
+	answers := waitForApp(hwnd, true)
+	// The text box of the new Notepad reads ahead when it is busy, and finds
+	// only then which characters were typed: the last one, several times.
+	// This kind can be given the characters themselves.
+	var class [32]uint16
+	procGetClassName.Call(hwnd, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
+	direct := hwnd != 0 && strings.HasPrefix(strings.ToLower(windows.UTF16ToString(class[:])), "richedit")
+	for _, u := range syscall.StringToUTF16(text) {
+		if u == 0 {
+			break
+		}
+		if direct {
+			const wmChar = 0x102
+			c := u
+			if c == '\n' {
+				c = '\r'
+			}
+			if r, _, _ := procPostMessage.Call(hwnd, wmChar, uintptr(c), 1); r != 0 {
+				continue
+			}
+			direct = false // not allowed: it belongs to an administrator
+		}
+		w.sendKey(keybdInput{scan: u, flags: keyUnicode})
+		w.sendKey(keybdInput{scan: u, flags: keyUnicode | keyUp})
+		// Others may do the same, if for shorter.
+		answers = waitForApp(hwnd, answers)
+	}
+}
+
+// focusedWindow is the one that gets the keys, 0 if unknown.
+func focusedWindow() uintptr {
+	info := guiThreadInfo{size: uint32(unsafe.Sizeof(guiThreadInfo{}))}
+	procGetGUIThreadInfo.Call(0, uintptr(unsafe.Pointer(&info)))
+	if info.focus == 0 {
+		return info.active
+	}
+	return info.focus
+}
+
+// waitForApp gives the program that owns the window time to take in the last
+// key, longer if it is busy. It reports whether the program answers; if not,
+// there is only a pause.
+func waitForApp(hwnd uintptr, answers bool) bool {
+	const wmNull, abortIfHung, pause = 0, 2, 8 * time.Millisecond
+	for range 3 {
+		if answers && hwnd != 0 {
+			var result uintptr
+			r, _, _ := procSendMessageTimeout.Call(hwnd, wmNull, 0, 0, abortIfHung, 2000, uintptr(unsafe.Pointer(&result)))
+			answers = r != 0
+		}
+		time.Sleep(pause)
+	}
+	return answers
+}
+
+// guiThreadInfo is GUITHREADINFO.
+type guiThreadInfo struct {
+	size, flags                                        uint32
+	active, focus, capture, menuOwner, moveSize, caret uintptr
+	caretRect                                          [4]int32
+}
+
+// padSetup is how long Windows may take to set up a new gamepad.
+const padSetup = 20 * time.Second
 
 func (w *windowsInjector) gamepad(e *stream.InputEvent) {
 	if int(e.Pad) >= len(w.pads) {
@@ -315,9 +363,15 @@ func (w *windowsInjector) gamepad(e *stream.InputEvent) {
 		}
 		w.logf("host: virtual Xbox 360 controller %d connected", e.Pad+1)
 		w.pads[e.Pad] = serial
+		w.padSince[e.Pad] = time.Now()
 	}
-	if err := w.bus.report(w.pads[e.Pad], e); err != nil {
-		// The pad may have been removed (driver restart): replug next time.
+	if err := w.bus.report(w.pads[e.Pad], e); err != nil && time.Since(w.padSince[e.Pad]) > padSetup {
+		// Never came up, or removed (driver restart): replug next time.
+		if !w.warnPads {
+			w.logf("host: gamepad: %v", err)
+			w.warnPads = true
+		}
+		w.bus.unplug(w.pads[e.Pad])
 		w.pads[e.Pad] = 0
 	}
 }

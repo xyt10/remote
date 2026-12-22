@@ -105,12 +105,10 @@ func (b *vigemBus) plug() (uint32, error) {
 			lastErr = err // serial in use by another application: try the next
 			continue
 		}
-		// Drivers >= 1.17 tell us when the pad accepts reports; older ones
-		// reject this request, which is fine.
-		if err := b.ioctl(ioctlWaitReady, le32(8, serial)); err != nil && !errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
-			b.unplug(serial)
-			return 0, err
-		}
+		// Drivers >= 1.17 wait here, for a second or so, until the pad
+		// accepts reports. An error only means that it is not there yet: the
+		// first time, Windows needs several seconds to set up its driver.
+		b.ioctl(ioctlWaitReady, le32(8, serial))
 		return serial, nil
 	}
 	return 0, fmt.Errorf("ViGEmBus plugin failed: %v", lastErr)
