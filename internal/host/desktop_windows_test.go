@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -33,6 +34,15 @@ func openEditor(t *testing.T, ctx context.Context, file string) func() {
 	cmd := exec.CommandContext(ctx, "notepad.exe", file)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
+	}
+	// The one of Windows 11 can take long to start the first time.
+	if !eventually(40*time.Second, func() bool {
+		var class [16]uint16
+		front, _, _ := procGetForeground.Call()
+		procGetClassName.Call(front, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
+		return windows.UTF16ToString(class[:]) == "Notepad"
+	}) {
+		t.Error("Notepad does not come to the front")
 	}
 	return func() { exec.Command("taskkill", "/F", "/IM", "notepad.exe").Run(); cmd.Wait() }
 }

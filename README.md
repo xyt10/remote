@@ -215,8 +215,8 @@ remote client -control 'http://1.2.3.4:7470#密钥'
 ### Windows 主机
 
 - **抓屏**：ffmpeg 6.0 以上自带 `ddagrab`（DXGI 桌面复制，Sunshine 用的也是这个），能抓全屏游戏，CPU 占用低，会自动选用；旧版 ffmpeg 用 `gdigrab`。默认抓**主显示器**，多块屏可以在串流页面里切换。
-- **声音**：直接用 WASAPI 回环抓"默认播放设备正在播的声音"，不用开"立体声混音"或装虚拟声卡。
-- **手柄**：需要 [ViGEmBus 驱动](https://github.com/nefarius/ViGEmBus)（Sunshine 也要求装它）。发布版内置了它的安装程序，`remote install host` 和 `remote setup` 会静默安装它（要管理员确认）。客户端插上手柄后，主机会出现一个虚拟 Xbox 360 手柄。程序直接跟驱动通信，不需要额外的 DLL。
+- **声音**：直接用 WASAPI 回环抓"默认播放设备正在播的声音"，不用开"立体声混音"或装虚拟声卡。中途插拔耳机、换了默认设备会自动跟过去；没有播放设备时会一直等着，出现了就开始。
+- **手柄**：需要 [ViGEmBus 驱动](https://github.com/nefarius/ViGEmBus)（Sunshine 也要求装它）。发布版内置了它的安装程序，`remote install host` 和 `remote setup` 会静默安装它（要管理员确认）。客户端插上手柄后，主机会出现一个虚拟 Xbox 360 手柄；第一次要等几秒，Windows 在给它装驱动。Windows Server 不带这个手柄的系统驱动，所以用不了手柄。程序直接跟驱动通信，不需要额外的 DLL。
 - **运行方式**：`remote install host`（或设置页的"安装"）把主机装成**系统服务** `RemoteHost`，和 Sunshine 一样。开机就运行，不用登录；登录界面、锁屏、UAC 确认框、管理员窗口都能看到并操作，也能发 Ctrl+Alt+Del。
   - 程序复制到 `C:\Program Files\Remote`，密钥、配对记录和日志在它下面的 `host` 文件夹，只有管理员和系统能读。
   - 文件浏览、上传、下载用的是**当前登录用户**的权限，不是系统权限；没人登录时不能传文件。
@@ -235,7 +235,7 @@ remote client -control 'http://1.2.3.4:7470#密钥'
   - macOS 15 起，系统会定期（约每月）再问一次是否继续允许屏幕录制，需要在主机前点"允许"。
   - 如果弹出"允许查找本地网络上的设备"，请允许，否则同一局域网里的直连会失败，只能走中继。
 - **开机自启**：登录后才运行。打开了 FileVault 的 Mac 重启后要有人在电脑前输一次密码；没开的话可以设置自动登录。
-- **锁屏**：锁定后仍然能看到锁屏画面，并往密码框里输入（在 macOS 15 的 Intel 机器和 macOS 26 的 Apple 芯片机器上试过，更早的版本没试过）。
+- **锁屏**：锁定后仍然能看到锁屏画面，并往密码框里输入、回车提交（在 macOS 15 的 Intel 机器和 macOS 26 的 Apple 芯片机器上试过，更早的版本没试过；测试机器的真实密码拿不到，所以"密码正确后解锁"这最后一步没有自动测试）。
 - **声音**：macOS 13 起通过 ScreenCaptureKit 直接采集，用的是同一个「屏幕录制」权限，不用装任何东西。更早的版本没有这个接口，需要回环声卡 [BlackHole](https://github.com/ExistentialAudio/BlackHole)：`remote setup` 会安装内置的安装包，然后打开"音频 MIDI 设置"，在里面建一个"多输出设备"（扬声器 + BlackHole）并设为系统输出。
 - **手柄**：macOS 不允许普通程序创建虚拟手柄（需要苹果签发的 DriverKit 驱动），所以 Mac 主机不支持手柄。Sunshine 在 Mac 上也不支持。
 - 这些功能直接调用系统框架（通过 purego），不需要 cgo，可以从任何平台交叉编译。
@@ -303,7 +303,7 @@ go run ./cmd/remote coord ... # 本地跑
 
 端到端测试（`internal/e2e`）在一个进程里起协调服务器、主机、客户端，通过客户端的网页接口完整走一遍：先输错 PIN、再输对、开始串流、收视频帧和声音包、发键鼠事件并在主机侧核对。分别覆盖了 JPEG、H.264 直连、H.264 纯中继、H.264 + 10% 丢包。另有测试检查：取消配对会立刻断开正在进行的串流并通知网页，别的设备连上又断开不会松开正在操作的那台按住的键；剪贴板双向同步；文件上传（含路径穿越、重名）、列目录、下载，以及没令牌、跨站、未配对时被拒绝；串流中途切换显示器后画面马上恢复。
 
-CI（`.github/workflows/ci.yml`）还会在 Windows、Apple 芯片和 Intel 的 Mac 真机桌面上跑：`TestDesktop*` 抓真实屏幕、移动鼠标、按键、往记事本 / 文本编辑里打字；`scripts/ci-installed-host.sh` 像用户那样安装主机，再从另一个节点连进去看画面、传文件、锁屏。这些测试会动键盘鼠标，平时不运行，要设 `REMOTE_DESKTOP_TEST=1`。
+CI（`.github/workflows/ci.yml`）还会在 Windows Server 2025、Windows 11（ARM）、Apple 芯片和 Intel 的 Mac 的真实桌面上跑：`TestDesktop*` 抓真实屏幕、移动鼠标、按键、往记事本 / 文本编辑里打字、录系统声音；`scripts/ci-installed-host.sh` 像用户那样安装主机，再从另一个节点连进去看画面、听声音、传文件、锁屏。Windows 上还会读回虚拟手柄的按键（只在 Windows 11 上）、点出管理员确认框并输入密码批准、输入密码解锁，以及断开当前用户后从登录界面登录。这些机器没有显卡，所以硬件编码没有自动测试。这些测试会动键盘鼠标，平时不运行，要设 `REMOTE_DESKTOP_TEST=1`。
 
 代码结构：
 
