@@ -191,6 +191,17 @@ func (h *Host) Serve(ctx context.Context) error {
 	if h.cfg.Awake == AwakeAlways {
 		defer keepReachable()()
 	}
+	// Say goodbye before the network goes, so the clients know at once.
+	var conns sync.WaitGroup
+	defer func() {
+		done := make(chan struct{})
+		go func() { conns.Wait(); close(done) }()
+		select {
+		case <-done:
+			time.Sleep(50 * time.Millisecond) // QUIC sends on its own time
+		case <-time.After(3 * time.Second):
+		}
+	}()
 	h.cfg.Logf("host: ready, waiting for clients")
 	for {
 		c, err := ln.Accept(ctx)
@@ -200,7 +211,8 @@ func (h *Host) Serve(ctx context.Context) error {
 			}
 			return err
 		}
-		go h.serveConn(ctx, c)
+		conns.Add(1)
+		go func() { defer conns.Done(); h.serveConn(ctx, c) }()
 	}
 }
 

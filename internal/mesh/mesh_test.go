@@ -142,3 +142,28 @@ func testLogf(t *testing.T) func(string, ...any) {
 		}
 	}
 }
+
+// Two hosts take turns on one port on macOS (cmd/remote/login_darwin.go).
+func TestCloseFreesPort(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	url := startCoord(t, ctx)
+	port := 0
+	for range 3 {
+		n, err := Start(ctx, Config{ControlURL: url, AuthKey: "secret", Name: "a", StateDir: t.TempDir(), Port: port, Logf: testLogf(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := n.Listen("test"); err != nil {
+			t.Fatal(err)
+		}
+		port = n.conn.udp.LocalAddr().(*net.UDPAddr).Port
+		closed := make(chan struct{})
+		go func() { n.Close(); close(closed) }()
+		select {
+		case <-closed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Close does not return")
+		}
+	}
+}

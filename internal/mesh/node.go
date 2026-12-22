@@ -51,6 +51,7 @@ type Node struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
+	done   chan struct{} // closed when all is closed
 
 	regMu   sync.Mutex
 	regKick chan struct{}
@@ -100,6 +101,7 @@ func Start(ctx context.Context, cfg Config) (*Node, error) {
 		hc:      &http.Client{Timeout: 40 * time.Second},
 		ctx:     ctx,
 		cancel:  cancel,
+		done:    make(chan struct{}),
 		regKick: make(chan struct{}, 1),
 		nmReady: make(chan struct{}),
 		nmCh:    make(chan struct{}),
@@ -139,13 +141,17 @@ func Start(ctx context.Context, cfg Config) (*Node, error) {
 		<-ctx.Done()
 		n.tr.Close()
 		n.conn.Close()
+		close(n.done)
 	}()
 	cfg.Logf("mesh: joined as %s (%s) key %s", resp.Self.Name, resp.Self.IP, n.pub.Short())
 	return n, nil
 }
 
-// Close leaves the network.
-func (n *Node) Close() { n.cancel() }
+// Close leaves the network. Afterwards the UDP port is free again.
+func (n *Node) Close() {
+	n.cancel()
+	<-n.done
+}
 
 // Key returns this node's public key.
 func (n *Node) Key() key.Public { return n.pub }
