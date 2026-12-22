@@ -19,12 +19,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
+        os: [ubuntu-latest, windows-latest, windows-11-arm, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
       # The race detector needs cgo; release builds do not use it.
-      CGO_ENABLED: "1"
+      CGO_ENABLED: ${{ matrix.os == 'windows-11-arm' && '0' || '1' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -70,7 +70,8 @@ jobs:
           Invoke-WebRequest https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip -OutFile $zip
           if ((Get-FileHash $zip).Hash -ne 'FA33E25F9A46C61E4E0CD83362C51C3D2A45C6FE4091AAD7507E240E40F1A520') { throw 'checksum mismatch' }
           Expand-Archive $zip "$env:RUNNER_TEMP\scream"
-          $drv = "$env:RUNNER_TEMP\scream\Install\driver\x64"
+          $arch = if ($env:RUNNER_ARCH -eq 'ARM64') { 'arm64' } else { 'x64' }
+          $drv = "$env:RUNNER_TEMP\scream\Install\driver\$arch"
           # Its own certificate has expired: sign it with one made here.
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=remote CI' -CertStoreLocation Cert:\LocalMachine\My
           foreach ($name in 'TrustedPublisher', 'Root') {
@@ -78,17 +79,19 @@ jobs:
             $store.Open('ReadWrite'); $store.Add($cert); $store.Close()
           }
           'Scream.sys', 'scream.cat' | ForEach-Object { Set-AuthenticodeSignature "$drv\$_" $cert -HashAlgorithm SHA256 | Format-List Path, Status }
-          & "$env:RUNNER_TEMP\scream\Install\helpers\devcon-x64.exe" install "$drv\Scream.inf" '*Scream'
+          & "$env:RUNNER_TEMP\scream\Install\helpers\devcon-$arch.exe" install "$drv\Scream.inf" '*Scream'
           Set-Service Audiosrv -StartupType Automatic
           Start-Service Audiosrv
           Start-Sleep 3
           Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
+          if (-not (Get-CimInstance Win32_SoundDevice | Where-Object Status -eq 'OK')) { 'REMOTE_NO_SOUND_CARD=1' | Out-File $env:GITHUB_ENV -Append -Encoding ascii }
           exit 0
 
       - name: go vet
         run: go vet ./...
       - name: go test -race
-        run: go test -race -count=1 -timeout 20m ./...
+        # There is no race detector for Windows on ARM.
+        run: go test ${{ matrix.os != 'windows-11-arm' && '-race' || '' }} -count=1 -timeout 20m ./...
       - name: Build and run
         shell: bash
         run: |

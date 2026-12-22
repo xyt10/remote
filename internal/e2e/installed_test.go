@@ -251,12 +251,14 @@ func TestInstalledHost(t *testing.T) {
 		go cmd.Wait()
 	})
 	withSound = false
-	checkTone(t, sound)
+	if os.Getenv("REMOTE_NO_SOUND_CARD") == "" {
+		checkTone(t, sound)
+	}
 
 	if runtime.GOOS == "windows" {
 		watch("jpeg", "installed-gamepad", 30*time.Second, func(send func(any)) { go testGamepad(t, send) })
 		if setUpUAC(t) {
-			watch("jpeg", "uac-prompt", 15*time.Second, func(func(any)) { triggerUAC(t) })
+			watch("jpeg", "uac-prompt", 15*time.Second, func(func(any)) { go triggerUAC(t) })
 			if !secureDesktop() {
 				t.Error("no administrator prompt on the secure desktop")
 			}

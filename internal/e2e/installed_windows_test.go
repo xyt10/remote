@@ -90,6 +90,7 @@ func testGamepad(t *testing.T, send func(any)) {
 		return false
 	})
 	t.Logf("gamepad: %+v", got)
+	t.Log(powershell(t, `Get-PnpDevice | Where-Object InstanceId -match 'VID_045E|XUSB|VIGEM' | Format-Table Status, Problem, Class, FriendlyName, InstanceId -AutoSize | Out-String -Width 200; 'xusb22.inf: ' + (Test-Path C:\Windows\INF\xusb22.inf)`))
 	if !ok {
 		t.Errorf("gamepad reads %+v, want %+v", got, want)
 	}
