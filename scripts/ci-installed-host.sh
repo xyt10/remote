@@ -78,7 +78,7 @@ else
   cat ~/Library/Logs/remote-host.log
   echo "-- sign-in screen"
   # What it is doing, if it is still there.
-  if [ $result != 0 ]; then ps aux | grep -i "[f]fmpeg\|[l]ogin-host"; for p in $(pgrep -f "remote login-host"); do sudo sample $p 1 -mayDie 2>/dev/null | sed -n '/^Call graph/,/^Total number/p' | grep -v "Go\|???" | cut -c1-170 | head -150; done; sudo pkill -QUIT -f login-host; sleep 2; fi
+  if [ $result != 0 ]; then ps aux | grep -i "[f]fmpeg\|[l]ogin-host"; for p in $(pgrep -f "remote login-host"); do sudo sample $p 1 -mayDie 2>/dev/null | sed -n '/^Call graph/,/^Total number/p' | awk '/^ +[0-9]+ Thread_/ { if (b ~ /SkyLight|CoreGraphics|HIServices|mach_msg/) printf "%s", b; b = "" } { b = b substr($0, 1, 200) "\n" }' | head -200; done; sudo pkill -QUIT -f login-host; sleep 2; fi
   sudo cat /Library/Logs/remote-host-login.log /Library/Logs/remote-host-login.log.crash
   echo "-- second user"
   sudo cat /Users/remotetest/Library/Logs/remote-host.log
