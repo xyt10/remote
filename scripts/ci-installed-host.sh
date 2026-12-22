@@ -53,6 +53,13 @@ else
   # else change it. The test types this one, which is wrong, to show that it
   # gets into the password box and is submitted.
   export REMOTE_TEST_PASSWORD=$pw REMOTE_TEST_PASSWORD_WRONG=1
+  # It is that of another user, though, who signs in later. The sign-in
+  # screen asks for name and password instead of showing pictures to click.
+  sudo sysadminctl -addUser remotetest -fullName "Remote Test" -password "$pw" 2>&1 | grep -v -- ---
+  sudo defaults write /Library/Preferences/com.apple.loginwindow SHOWFULLNAME -bool true
+  sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true
+  cp "$exe" /Users/Shared/remote-bin
+  ls -l /Library/LaunchAgents/com.remote.host.login.plist "/Library/Application Support/Remote"
 fi
 go test -count=1 -v -timeout 12m -run TestInstalledHost ./internal/e2e
 result=$?
@@ -69,9 +76,14 @@ if [ "$RUNNER_OS" = Windows ]; then
 else
   launchctl list | grep com.remote
   cat ~/Library/Logs/remote-host.log
+  echo "-- sign-in screen"
+  sudo cat /Library/Logs/remote-host-login.log /Library/Logs/remote-host-login.log.crash
+  echo "-- second user"
+  sudo cat /Users/remotetest/Library/Logs/remote-host.log
 fi
 echo "== uninstall"
 "$exe" uninstall host || result=1
+if [ -e /Library/LaunchAgents/com.remote.host.login.plist ]; then echo "the part for the sign-in screen is still there"; result=1; fi
 kill %1
 [ -n "${failed:-}" ] && result=1
 exit $result

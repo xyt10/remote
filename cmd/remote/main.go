@@ -92,6 +92,13 @@ func main() {
 		err = runService()
 	case "check-permissions": // macOS, see permissions_darwin.go
 		os.Exit(checkPermissions())
+	// The sign-in screen of a Mac (login_darwin.go).
+	case "install-login":
+		err = runInstallLogin(os.Args[2:])
+	case "uninstall-login":
+		err = runUninstallLogin()
+	case "login-host":
+		err = runLoginHost(ctx)
 	case "service-worker":
 		err = runServiceWorker(ctx)
 	case "setup":
@@ -217,6 +224,7 @@ type hostOpts struct {
 	gop                                    time.Duration
 	fec                                    int
 	noInput, noClipboard, noFiles          bool
+	signIn                                 bool // on the sign-in screen of a Mac
 }
 
 func hostFlagSet(o *hostOpts) *flag.FlagSet {
@@ -268,7 +276,6 @@ func flagSetFor(role string) *flag.FlagSet {
 func runHost(ctx context.Context, args []string) error {
 	var o hostOpts
 	hostFlagSet(&o).Parse(args)
-	nf := &o.nf
 	switch o.awake {
 	case host.AwakeStream, host.AwakeAlways, host.AwakeOff:
 	default:
@@ -276,6 +283,12 @@ func runHost(ctx context.Context, args []string) error {
 	}
 
 	askPermissions(ctx, !o.noInput)
+	return serveInTurn(ctx, &o)
+}
+
+// serveHost runs the host until ctx ends.
+func serveHost(ctx context.Context, o *hostOpts) error {
+	nf := &o.nf
 	node, err := nf.start(ctx, true)
 	if err != nil {
 		return err
@@ -292,7 +305,7 @@ func runHost(ctx context.Context, args []string) error {
 		FilesDir:      o.filesDir,
 		PointerRegion: o.pointer,
 		Awake:         o.awake,
-		ShowPIN:       true,
+		ShowPIN:       !o.signIn,
 		Logf:          log.Printf,
 	})
 	if err != nil {

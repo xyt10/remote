@@ -320,25 +320,25 @@ func TestInstalledHost(t *testing.T) {
 		if !secureDesktop() {
 			t.Error("a wrong password unlocked the screen")
 		}
-		return
-	}
-	if !within(10*time.Second, func() bool { return !secureDesktop() }) {
+	} else if !within(10*time.Second, func() bool { return !secureDesktop() }) {
 		t.Fatal("the password did not unlock the screen")
 	}
 
 	// The sign-in screen nobody has signed in on yet, as after a start.
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS == "linux" {
 		return
 	}
 	leaveConsole(t)
-	time.Sleep(8 * time.Second) // the service moves to the new session
+	time.Sleep(12 * time.Second) // another host takes over
 	if code := call("GET", "/api/files/list?"+q, nil, &list); code == 200 {
 		t.Error("files are served although nobody is signed in")
 	}
 	watch("jpeg", "signin", 5*time.Second, nil)
-	watch("jpeg", "signin-sas", 5*time.Second, func(send func(any)) {
-		send(map[string]any{"type": "action", "action": "sas"})
-	})
+	if slices.Contains(features, any("sas")) {
+		watch("jpeg", "signin-sas", 5*time.Second, func(send func(any)) {
+			send(map[string]any{"type": "action", "action": "sas"})
+		})
+	}
 	func() {
 		// Signing in ends this session's stream.
 		ws, err := websocket.Dial("ws"+strings.TrimPrefix(base, "http")+"/api/session", "", base)
@@ -357,13 +357,39 @@ func TestInstalledHost(t *testing.T) {
 		send(map[string]any{"type": "connect", "host": name, "video": stream.VideoParams{Codec: "jpeg", FPS: 5}})
 		go io.Copy(io.Discard, ws)
 		time.Sleep(3 * time.Second)
+		if user := signInUser(t); user != "" {
+			typeText(send, user)
+			pressKeys(send, 15) // Tab
+		}
 		enter(send)
-		if !within(20*time.Second, onConsole) {
+		if !within(40*time.Second, onConsole) {
 			t.Fatal("signing in from the sign-in screen failed")
 		}
 	}()
 	time.Sleep(8 * time.Second)
+	if runtime.GOOS == "darwin" {
+		// Another user than before, so another host. This one's password is
+		// known, so the screen can be unlocked.
+		secondHost(t)
+		name = "second"
+		time.Sleep(10 * time.Second)
+	}
 	watch("jpeg", "signed-in", 5*time.Second, nil)
+	if runtime.GOOS == "darwin" {
+		watch("jpeg", "signed-in-locked", 6*time.Second, func(send func(any)) {
+			send(map[string]any{"type": "action", "action": "lock"})
+		})
+		if !within(5*time.Second, secureDesktop) {
+			t.Fatal("the screen is not locked")
+		}
+		watch("jpeg", "signed-in-unlocked", 10*time.Second, func(send func(any)) {
+			pressKeys(send, 57)
+			enter(send)
+		})
+		if !within(10*time.Second, func() bool { return !secureDesktop() }) {
+			t.Fatal("the password did not unlock the screen")
+		}
+	}
 }
 
 func within(d time.Duration, f func() bool) bool {

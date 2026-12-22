@@ -172,3 +172,7 @@ func uacDone() bool {
 	b, _ := os.ReadFile(uacFile)
 	return strings.Contains(string(b), "S-1-16-12288") // high integrity
 }
+
+// signInUser: Windows offers the last user by itself.
+func signInUser(*testing.T) string { return "" }
+func secondHost(*testing.T)        {}

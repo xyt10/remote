@@ -22,7 +22,9 @@ import (
 //
 //	Linux    a systemd user unit tied to the graphical session
 //	macOS    a LaunchAgent (runs in the logged-in GUI session, so screen
-//	         capture and input work once the permissions are granted)
+//	         capture and input work once the permissions are granted),
+//	         and for the host a second one for the sign-in screen
+//	         (login_darwin.go), unless -as-user is given
 //	Windows  a service for the host, which also reaches the sign-in screen,
 //	         the lock screen and administrator prompts (service_windows.go);
 //	         for the client, or with -as-user, a scheduled task at logon
@@ -101,7 +103,7 @@ func runInstall(args []string) error {
 	case "linux":
 		return installSystemd(role, exe, rest)
 	case "darwin":
-		return installLaunchAgent(role, exe, rest)
+		return installLaunchAgent(role, exe, rest, !asUser)
 	case "windows":
 		return installTask(role, exe, rest)
 	}
@@ -123,6 +125,11 @@ func runUninstall(args []string) error {
 		plist := launchAgentPath(role)
 		run("launchctl", "unload", "-w", plist)
 		os.Remove(plist)
+		if role == "host" {
+			if err := uninstallLoginHost(); err != nil {
+				fmt.Println("登录界面的部分没有删掉:", err)
+			}
+		}
 		removeApp()
 	case "windows":
 		if role == "host" && serviceExists() {
@@ -221,7 +228,7 @@ func xmlEscape(s string) string {
 	return r.Replace(s)
 }
 
-func installLaunchAgent(role, exe string, args []string) error {
+func installLaunchAgent(role, exe string, args []string, signIn bool) error {
 	exe, err := installApp(exe)
 	if err != nil {
 		return err
@@ -267,6 +274,9 @@ func installLaunchAgent(role, exe string, args []string) error {
 	}
 	if err := os.WriteFile(path, []byte(plist), 0o600); err != nil {
 		return err
+	}
+	if role == "host" && signIn {
+		addLoginHost(exe, args)
 	}
 	run("launchctl", "unload", path) // ignore: not loaded yet
 	if err := run("launchctl", "load", "-w", path); err != nil {
