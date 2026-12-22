@@ -303,6 +303,13 @@ func TestInstalledHost(t *testing.T) {
 		pressKeys(send, 28)
 	}
 	watch("jpeg", "unlocked", 10*time.Second, enter)
+	if runtime.GOOS == "darwin" {
+		// Not the user's password: see the picture for what was typed.
+		if !secureDesktop() {
+			t.Error("a wrong password unlocked the screen")
+		}
+		return
+	}
 	if !within(10*time.Second, func() bool { return !secureDesktop() }) {
 		t.Fatal("the password did not unlock the screen")
 	}

@@ -44,11 +44,10 @@ if [ "$RUNNER_OS" = Windows ]; then
   sc.exe qc RemoteHost | grep START_TYPE
   sc.exe qc RemoteHost | grep -q AUTO_START || { echo "the service does not start with Windows"; failed=1; }
 else
-  # The user's own password cannot be reset here. macOS can let any
-  # administrator unlock the screen, so make one.
-  sudo sysadminctl -addUser remotetest -fullName "Remote Test" -password "$pw" -admin 2>&1 | grep -v "$pw"
-  sudo security authorizationdb write system.login.screensaver authenticate-session-owner-or-admin
-  dscl . -authonly remotetest "$pw" && export REMOTE_TEST_PASSWORD=$pw
+  # Nobody knows the user's own password here, and macOS lets it be changed
+  # only with the old one. The test types this one, which is wrong, to show
+  # that it gets into the password box and is submitted.
+  export REMOTE_TEST_PASSWORD=$pw
 fi
 go test -count=1 -v -timeout 12m -run TestInstalledHost ./internal/e2e
 result=$?
