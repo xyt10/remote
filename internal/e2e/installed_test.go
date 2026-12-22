@@ -331,7 +331,43 @@ func TestInstalledHost(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		return
 	}
-	leaveConsole(t)
+	// connect starts a stream that may end at any time.
+	connect := func() (send func(any), hangUp func() error) {
+		t.Helper()
+		ws, err := websocket.Dial("ws"+strings.TrimPrefix(base, "http")+"/api/session", "", base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		send = func(v any) {
+			if b, ok := v.([]byte); ok {
+				websocket.Message.Send(ws, b)
+				return
+			}
+			b, _ := json.Marshal(v)
+			websocket.Message.Send(ws, string(b))
+		}
+		send(map[string]any{"type": "connect", "host": name, "video": stream.VideoParams{Codec: "jpeg", FPS: 5}})
+		go io.Copy(io.Discard, ws)
+		time.Sleep(3 * time.Second)
+		return send, ws.Close
+	}
+	func() {
+		// With the pointer moving meanwhile, as when someone afar chooses
+		// "Login Window..." from the menu.
+		send, hangUp := connect()
+		defer hangUp()
+		stop := make(chan struct{})
+		go func() {
+			defer close(stop)
+			for i := range 300 {
+				send([]byte{5, stream.InputMouseAbs, byte(0x40 + i%64), 0, 0x90, 0})
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+		time.Sleep(time.Second)
+		leaveConsole(t)
+		<-stop
+	}()
 	time.Sleep(12 * time.Second) // another host takes over
 	if code := call("GET", "/api/files/list?"+q, nil, &list); code == 200 {
 		t.Error("files are served although nobody is signed in")
@@ -339,13 +375,15 @@ func TestInstalledHost(t *testing.T) {
 	watch("jpeg", "signin", 5*time.Second, nil)
 	if runtime.GOOS == "darwin" {
 		// macOS 15 asks once more whether this program may record the
-		// screen: click on Allow, in the middle at 43 % of the height.
+		// screen: click on Allow, in the middle at 43 or 54 % of the height.
 		watch("jpeg", "signin-allowed", 6*time.Second, func(send func(any)) {
-			send([]byte{5, stream.InputMouseAbs, 0x80, 0, 0x6D, 0x30})
-			time.Sleep(500 * time.Millisecond)
-			for _, down := range []byte{1, 0} {
-				send([]byte{3, stream.InputMouseBtn, 0, down})
-				time.Sleep(100 * time.Millisecond)
+			for _, y := range []byte{0x6D, 0x8B} {
+				send([]byte{5, stream.InputMouseAbs, 0x80, 0, y, 0x30})
+				time.Sleep(500 * time.Millisecond)
+				for _, down := range []byte{1, 0} {
+					send([]byte{3, stream.InputMouseBtn, 0, down})
+					time.Sleep(100 * time.Millisecond)
+				}
 			}
 		})
 		watch("jpeg", "signin-ready", 5*time.Second, nil)
@@ -357,29 +395,15 @@ func TestInstalledHost(t *testing.T) {
 	}
 	func() {
 		// Signing in ends this session's stream.
-		ws, err := websocket.Dial("ws"+strings.TrimPrefix(base, "http")+"/api/session", "", base)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ws.Close()
-		send := func(v any) {
-			if b, ok := v.([]byte); ok {
-				websocket.Message.Send(ws, b)
-				return
-			}
-			b, _ := json.Marshal(v)
-			websocket.Message.Send(ws, string(b))
-		}
-		send(map[string]any{"type": "connect", "host": name, "video": stream.VideoParams{Codec: "jpeg", FPS: 5}})
-		go io.Copy(io.Discard, ws)
-		time.Sleep(3 * time.Second)
+		send, hangUp := connect()
+		defer hangUp()
 		if user := signInUser(t); user != "" {
 			typeText(send, user)
 			pressKeys(send, 15) // Tab
 		}
 		enter(send)
 		if !within(40*time.Second, onConsole) {
-			ws.Close()
+			hangUp()
 			watch("jpeg", "signin-failed", 4*time.Second, nil)
 			t.Fatal("signing in from the sign-in screen failed")
 		}

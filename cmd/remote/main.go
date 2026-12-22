@@ -306,6 +306,7 @@ func serveHost(ctx context.Context, o *hostOpts) error {
 		PointerRegion: o.pointer,
 		Awake:         o.awake,
 		ShowPIN:       !o.signIn,
+		SignIn:        o.signIn,
 		Logf:          log.Printf,
 	})
 	if err != nil {

@@ -1,6 +1,8 @@
 package host
 
 import (
+	"strings"
+
 	"github.com/xyt10/remote/internal/stream"
 )
 
@@ -11,6 +13,8 @@ type InjectorOptions struct {
 	// "screen" (the captured main/primary screen, default) or "desktop"
 	// (the whole virtual desktop across all monitors).
 	PointerRegion string
+	// SignIn: on the sign-in screen of a Mac, where nobody has a session.
+	SignIn bool
 }
 
 // Injector turns input events from the client into OS input.
@@ -63,4 +67,32 @@ func (a *scrollAccum) add(dx, dy, step int32) (int32, int32) {
 	a.x -= sx * step
 	a.y -= sy * step
 	return sx, sy
+}
+
+// usKeys are the characters on a US keyboard from each evdev code on, without
+// and with Shift.
+var usKeys = []struct {
+	first          uint16
+	plain, shifted string
+}{
+	{2, "1234567890-=", "!@#$%^&*()_+"},
+	{16, "qwertyuiop[]", "QWERTYUIOP{}"},
+	{30, "asdfghjkl;'`", "ASDFGHJKL:\"~"},
+	{43, "\\zxcvbnm,./", "|ZXCVBNM<>?"},
+	{57, " ", ""},
+	{15, "\t", ""},
+	{28, "\n", ""},
+}
+
+// usKey is the key (evdev) that types r on a US keyboard.
+func usKey(r rune) (code uint16, shift, ok bool) {
+	for _, k := range usKeys {
+		if i := strings.IndexRune(k.plain, r); i >= 0 {
+			return k.first + uint16(i), false, true
+		}
+		if i := strings.IndexRune(k.shifted, r); i >= 0 {
+			return k.first + uint16(i), true, true
+		}
+	}
+	return 0, false, false
 }

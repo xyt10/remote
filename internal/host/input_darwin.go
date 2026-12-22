@@ -18,8 +18,7 @@ import (
 // signed DriverKit extension, so gamepad events are ignored.
 
 const (
-	cgHIDEventTap         = 0
-	cgEventSourceHIDState = 1
+	cgHIDEventTap = 0
 
 	cgLeftMouseDown     = 1
 	cgLeftMouseUp       = 2
@@ -91,12 +90,16 @@ var modFlags = map[uint16]uint64{
 	125: flagCommand | 0x8, 126: flagCommand | 0x10,
 }
 
+// noSource: events are made without an event source. macOS hangs for good in
+// CGEventCreate* when the source stands for the state of the hardware and
+// this session does not have the screen (any more).
+const noSource = 0
+
 type macInjector struct {
 	logf func(string, ...any)
 
 	mu        sync.Mutex
 	disp      *display // monitor the pointer is mapped onto (nil: main)
-	src       uintptr
 	held      heldTracker
 	mods      map[uint16]bool
 	capsOn    bool
@@ -115,7 +118,10 @@ func newInjector(opts InjectorOptions) Injector {
 		opts.Logf("host: input disabled: %v", err)
 		return nopInjector{opts.Logf}
 	}
-	m := &macInjector{logf: opts.Logf, src: cgEventSourceCreate(cgEventSourceHIDState), held: heldTracker{}, mods: map[uint16]bool{}}
+	if opts.SignIn {
+		return &signInInjector{held: heldTracker{}}
+	}
+	m := &macInjector{logf: opts.Logf, held: heldTracker{}, mods: map[uint16]bool{}}
 	m.checkAccess()
 	return m
 }
@@ -177,7 +183,7 @@ func (m *macInjector) key(code uint16, down bool) {
 		m.capsOn = !m.capsOn
 		isMod = true
 	}
-	ev := cgEventCreateKeyboardEvent(m.src, vk, down)
+	ev := cgEventCreateKeyboardEvent(noSource, vk, down)
 	if ev == 0 {
 		return
 	}
@@ -215,7 +221,7 @@ func (m *macInjector) moveType() (uint32, uint32) {
 
 func (m *macInjector) moveTo(p cgPoint, dx, dy int64) {
 	typ, btn := m.moveType()
-	ev := cgEventCreateMouseEvent(m.src, typ, p, btn)
+	ev := cgEventCreateMouseEvent(noSource, typ, p, btn)
 	if ev == 0 {
 		return
 	}
@@ -259,7 +265,7 @@ func (m *macInjector) button(b byte, down bool) {
 		}
 		m.lastBtn, m.lastClick = b, time.Now()
 	}
-	ev := cgEventCreateMouseEvent(m.src, typ, m.location(), cgBtn)
+	ev := cgEventCreateMouseEvent(noSource, typ, m.location(), cgBtn)
 	if ev == 0 {
 		return
 	}
@@ -297,13 +303,13 @@ func (m *macInjector) Inject(e *stream.InputEvent) {
 		// per wheel notch and keeps small touchpad deltas.
 		sx, sy := m.scroll.add(e.X, e.Y, 3)
 		if sx != 0 || sy != 0 {
-			m.post(cgEventCreateScrollWheelEvent2(m.src, cgScrollUnitPixel, 2, sy, -sx, 0))
+			m.post(cgEventCreateScrollWheelEvent2(noSource, cgScrollUnitPixel, 2, sy, -sx, 0))
 		}
 	case stream.InputText:
 		for _, r := range e.Text {
 			u := utf16.Encode([]rune{r})
 			for _, down := range []bool{true, false} {
-				ev := cgEventCreateKeyboardEvent(m.src, 0, down)
+				ev := cgEventCreateKeyboardEvent(noSource, 0, down)
 				if ev == 0 {
 					continue
 				}
@@ -327,7 +333,12 @@ func (m *macInjector) setDisplay(d *display) {
 
 // bounds is the streamed display in points. Caller holds m.mu.
 func (m *macInjector) bounds() (x, y, w, h float64) {
-	if d := m.disp; d != nil && d.pt[2] > 0 {
+	return displayPoints(m.disp)
+}
+
+// displayPoints is d (nil: the main display) in points.
+func displayPoints(d *display) (x, y, w, h float64) {
+	if d != nil && d.pt[2] > 0 {
 		return d.pt[0], d.pt[1], d.pt[2], d.pt[3]
 	}
 	w, h = mainDisplayPoints()
@@ -357,12 +368,7 @@ func (m *macInjector) ReleaseAll() {
 	clear(m.mods)
 }
 
-func (m *macInjector) Close() {
-	m.ReleaseAll()
-	if m.src != 0 {
-		cfRelease(m.src)
-	}
-}
+func (m *macInjector) Close() { m.ReleaseAll() }
 
 // canTypeText tells whether InputText events can be injected here.
 func canTypeText() bool { return true }

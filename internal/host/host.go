@@ -45,6 +45,7 @@ type Config struct {
 	Awake string
 	// ShowPIN shows pairing PINs on this computer's screen, too.
 	ShowPIN bool
+	SignIn  bool // see InjectorOptions
 	Logf    func(string, ...any)
 }
 
@@ -110,7 +111,7 @@ func New(node *mesh.Node, cfg Config) (*Host, error) {
 	} else if cfg.NoInput {
 		h.input = nopInjector{}
 	} else {
-		h.input = newInjector(InjectorOptions{Logf: cfg.Logf, PointerRegion: cfg.PointerRegion})
+		h.input = newInjector(InjectorOptions{Logf: cfg.Logf, PointerRegion: cfg.PointerRegion, SignIn: cfg.SignIn})
 	}
 	switch {
 	case cfg.NoClipboard:

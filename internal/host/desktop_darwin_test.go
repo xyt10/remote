@@ -36,11 +36,11 @@ func keyIsDown(code uint16) bool {
 	if want, ok := modFlags[code]; ok {
 		var flags func(src int32) uint64
 		purego.RegisterLibFunc(&flags, cg, "CGEventSourceFlagsState")
-		return flags(cgEventSourceHIDState)&want == want
+		return flags(1 /* the hardware */)&want == want
 	}
 	var state func(src int32, key uint16) bool
 	purego.RegisterLibFunc(&state, cg, "CGEventSourceKeyState")
-	return state(cgEventSourceHIDState, macKeys[code])
+	return state(1 /* the hardware */, macKeys[code])
 }
 
 func openEditor(t *testing.T, ctx context.Context, file string) func() {
