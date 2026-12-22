@@ -290,7 +290,7 @@ func TestDesktopTyping(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	press(mod, 46) // copy
 	var got string
-	eventually(3*time.Second, func() bool { got, _ = cb.Read(); return got != "nothing copied" })
+	eventually(10*time.Second, func() bool { got, _ = cb.Read(); return got != "nothing copied" })
 	if b := desktopShot(t); b != nil {
 		saveShot(t, "typing.jpg", b)
 	}

@@ -21,12 +21,15 @@ import (
 // (as SYSTEM, or elevated for elevated windows). Gamepads use ViGEmBus.
 
 var (
-	user32               = windows.NewLazySystemDLL("user32.dll")
-	procSendInput        = user32.NewProc("SendInput")
-	procGetSystemMetrics = user32.NewProc("GetSystemMetrics")
-	procOpenInputDesktop = user32.NewProc("OpenInputDesktop")
-	procSetThreadDesktop = user32.NewProc("SetThreadDesktop")
-	procCloseDesktop     = user32.NewProc("CloseDesktop")
+	user32        = windows.NewLazySystemDLL("user32.dll")
+	procSendInput = user32.NewProc("SendInput")
+
+	procGetGUIThreadInfo   = user32.NewProc("GetGUIThreadInfo")
+	procSendMessageTimeout = user32.NewProc("SendMessageTimeoutW")
+	procGetSystemMetrics   = user32.NewProc("GetSystemMetrics")
+	procOpenInputDesktop   = user32.NewProc("OpenInputDesktop")
+	procSetThreadDesktop   = user32.NewProc("SetThreadDesktop")
+	procCloseDesktop       = user32.NewProc("CloseDesktop")
 )
 
 const (
@@ -255,13 +258,14 @@ func (w *windowsInjector) inject(e *stream.InputEvent) {
 			w.sendMouse(mouseInput{mouseData: uint32(e.X), flags: mouseHWheel})
 		}
 	case stream.InputText:
+		follows := true
 		for _, u := range syscall.StringToUTF16(e.Text) {
 			if u == 0 {
 				break
 			}
 			w.sendKey(keybdInput{scan: u, flags: keyUnicode})
 			w.sendKey(keybdInput{scan: u, flags: keyUnicode | keyUp})
-			time.Sleep(textPause)
+			follows = waitForApp(follows)
 		}
 	case stream.InputGamepad:
 		w.gamepad(e)
@@ -273,10 +277,39 @@ func (w *windowsInjector) inject(e *stream.InputEvent) {
 	}
 }
 
-// textPause follows each character of a text: the Notepad of Windows 11
-// repeats the last one instead of the others if they come too quickly (10 ms
-// were too few on a slow machine, 20 enough).
-const textPause = 25 * time.Millisecond
+// waitForApp waits until the program that has the focus has taken in the last
+// character of a text. Some, like the Notepad of Windows 11, look up which
+// character it was only later, and would find the next one. It reports
+// whether the program answers; if not, there is only a pause.
+func waitForApp(answers bool) bool {
+	// A program answers messages like these between two inputs. A new one is
+	// not at once back to take the next, hence the pauses.
+	const wmNull, abortIfHung, pause = 0, 2, 8 * time.Millisecond
+	for range 3 {
+		if answers {
+			info := guiThreadInfo{size: uint32(unsafe.Sizeof(guiThreadInfo{}))}
+			procGetGUIThreadInfo.Call(0, uintptr(unsafe.Pointer(&info)))
+			hwnd := info.focus
+			if hwnd == 0 {
+				hwnd = info.active
+			}
+			if hwnd != 0 {
+				var result uintptr
+				r, _, _ := procSendMessageTimeout.Call(hwnd, wmNull, 0, 0, abortIfHung, 2000, uintptr(unsafe.Pointer(&result)))
+				answers = r != 0
+			}
+		}
+		time.Sleep(pause)
+	}
+	return answers
+}
+
+// guiThreadInfo is GUITHREADINFO.
+type guiThreadInfo struct {
+	size, flags                                        uint32
+	active, focus, capture, menuOwner, moveSize, caret uintptr
+	caretRect                                          [4]int32
+}
 
 // padSetup is how long Windows may take to set up a new gamepad.
 const padSetup = 20 * time.Second

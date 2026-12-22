@@ -79,3 +79,11 @@ func pinWindowVisible(t *testing.T) bool {
 	t.Logf("window %#x visible %d iconic %d at %v, extended style %#x, on top there: %#x", h, visible, iconic, r, uint32(style), top)
 	return h != 0 && visible != 0 && iconic == 0 && top == h
 }
+
+// Some programs are slow at taking in text, above all when just started.
+func TestDesktopTypingAgain(t *testing.T) {
+	needDesktop(t)
+	for range 5 {
+		t.Run("", TestDesktopTyping)
+	}
+}
