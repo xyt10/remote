@@ -37,6 +37,11 @@ pw="Rd7-$(openssl rand -hex 4)"
 echo "::add-mask::$pw"
 if [ "$RUNNER_OS" = Windows ]; then
   net.exe user "$USERNAME" "$pw" && export REMOTE_TEST_PASSWORD=$pw
+  # The administrator prompt picks one of the administrators by itself.
+  for u in $(powershell.exe -NoProfile -Command 'Get-LocalUser | Where-Object Enabled | Where-Object { (Get-LocalGroupMember -SID S-1-5-32-544).SID -contains $_.SID } | ForEach-Object Name' | tr -d '\r'); do
+    echo "administrator $u"
+    net.exe user "$u" "$pw"
+  done
   # The runner signs in by itself with the old password.
   for v in AutoAdminLogon ForceAutoLogon; do
     MSYS_NO_PATHCONV=1 reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' /v $v /t REG_SZ /d 0 /f >/dev/null

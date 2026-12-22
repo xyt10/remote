@@ -58,6 +58,17 @@ jobs:
       - name: Install ffmpeg (Windows)
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
+      # The questions of the very first sign-in cover the whole desktop.
+      - name: Dismiss the first sign-in questions (Windows 11)
+        if: matrix.os == 'windows-11-arm'
+        shell: powershell
+        run: |
+          reg.exe add HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE /v DisablePrivacyExperience /t REG_DWORD /d 1 /f
+          Get-Process | Where-Object MainWindowHandle -ne 0 | Format-Table Id, ProcessName, MainWindowTitle
+          Get-Process WWAHost, WebViewHost, UserOOBEBroker, CloudExperienceHostBroker -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName; Stop-Process $_ -Force }
+          Start-Sleep 3
+          Get-Process | Where-Object MainWindowHandle -ne 0 | Format-Table Id, ProcessName, MainWindowTitle
+          exit 0
       # Scream, an open source virtual sound card (test-signed: runners
       # accept that).
       - name: Install a virtual sound card (Windows)

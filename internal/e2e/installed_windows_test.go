@@ -91,6 +91,11 @@ func testGamepad(t *testing.T, send func(any)) {
 	})
 	t.Logf("gamepad: %+v", got)
 	t.Log(powershell(t, `Get-PnpDevice | Where-Object InstanceId -match 'VID_045E|XUSB|VIGEM' | Format-Table Status, Problem, Class, FriendlyName, InstanceId -AutoSize | Out-String -Width 200; 'xusb22.inf: ' + (Test-Path C:\Windows\INF\xusb22.inf)`))
+	if _, err := os.Stat(`C:\Windows\INF\xusb22.inf`); err != nil {
+		// Windows Server comes without it: nothing can read the gamepad.
+		t.Log("this Windows has no driver for Xbox 360 controllers: gamepad NOT tested")
+		return
+	}
 	if !ok {
 		t.Errorf("gamepad reads %+v, want %+v", got, want)
 	}
@@ -126,10 +131,19 @@ func setUpUAC(t *testing.T) bool {
 func triggerUAC(t *testing.T) {
 	os.Remove(uacFile)
 	script := `C:\Users\Public\remote-uac.ps1`
-	os.WriteFile(script, []byte(`Start-Process cmd.exe -Verb RunAs -ArgumentList '/c whoami /groups > `+uacFile+`'`), 0o644)
+	os.WriteFile(script, []byte(`Start-Process cmd.exe -Verb RunAs -ArgumentList '/c whoami /groups > `+uacFile+`' *> `+uacFile+`.log`), 0o644)
 	powershell(t, `$ErrorActionPreference='Stop'
 $c = New-Object PSCredential('remoteuac', (ConvertTo-SecureString $env:REMOTE_TEST_PASSWORD -AsPlainText -Force))
 Start-Process powershell.exe -Credential $c -WorkingDirectory C:\Users\Public -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File `+script+`'`)
+}
+
+// uacLog is what that program had to say.
+func uacLog() string {
+	b, err := os.ReadFile(uacFile + ".log")
+	if err != nil {
+		return err.Error()
+	}
+	return string(b)
 }
 
 func uacDone() bool {

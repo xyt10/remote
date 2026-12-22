@@ -258,17 +258,19 @@ func TestInstalledHost(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		watch("jpeg", "installed-gamepad", 30*time.Second, func(send func(any)) { go testGamepad(t, send) })
 		if setUpUAC(t) {
-			watch("jpeg", "uac-prompt", 15*time.Second, func(func(any)) { go triggerUAC(t) })
-			if !secureDesktop() {
-				t.Error("no administrator prompt on the secure desktop")
+			// The first program of a new user takes a while to start.
+			triggerUAC(t)
+			if !within(90*time.Second, secureDesktop) {
+				t.Errorf("no administrator prompt on the secure desktop: %s", uacLog())
 			}
+			watch("jpeg", "uac-prompt", 5*time.Second, nil)
 			watch("jpeg", "uac-approved", 6*time.Second, func(send func(any)) {
 				typeText(send, os.Getenv("REMOTE_TEST_PASSWORD"))
 				time.Sleep(300 * time.Millisecond)
 				pressKeys(send, 28)
 			})
 			if !within(10*time.Second, func() bool { return uacDone() }) {
-				t.Error("the administrator prompt was not approved")
+				t.Errorf("the administrator prompt was not approved: %s", uacLog())
 			}
 		}
 	}
