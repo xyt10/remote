@@ -110,6 +110,7 @@ func TestInstalledHost(t *testing.T) {
 						time.Sleep(100 * time.Millisecond)
 						p = pin()
 					}
+					pinPicture(t)
 					send(map[string]any{"type": "pin", "pin": p})
 				case "error":
 					t.Fatalf("%s: %v", shot, m["error"])
@@ -263,4 +264,25 @@ func localPointer(t *testing.T) (x, y int, ok bool) {
 	}
 	t.Logf("pointer at %v", p)
 	return p[0], p[1], true
+}
+
+// pinPicture takes a picture of the PIN window for a person to look at.
+func pinPicture(t *testing.T) {
+	dir := os.Getenv("REMOTE_DESKTOP_OUT")
+	in := map[string][]string{
+		"windows": {"-f", "gdigrab", "-i", "desktop"},
+		"darwin":  {"-f", "avfoundation", "-i", "Capture screen 0:none"},
+	}[runtime.GOOS]
+	if dir == "" || in == nil {
+		return
+	}
+	time.Sleep(3 * time.Second)
+	os.MkdirAll(dir, 0o755)
+	args := append([]string{"-loglevel", "error", "-y"}, in...)
+	args = append(args, "-frames:v", "1", "-q:v", "3", filepath.Join(dir, "installed-pin.jpg"))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if msg, err := exec.CommandContext(ctx, "ffmpeg", args...).CombinedOutput(); err != nil {
+		t.Logf("PIN picture: %v %s", err, msg)
+	}
 }
