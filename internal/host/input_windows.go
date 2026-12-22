@@ -4,6 +4,7 @@ package host
 
 import (
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -258,15 +259,7 @@ func (w *windowsInjector) inject(e *stream.InputEvent) {
 			w.sendMouse(mouseInput{mouseData: uint32(e.X), flags: mouseHWheel})
 		}
 	case stream.InputText:
-		follows := true
-		for _, u := range syscall.StringToUTF16(e.Text) {
-			if u == 0 {
-				break
-			}
-			w.sendKey(keybdInput{scan: u, flags: keyUnicode})
-			w.sendKey(keybdInput{scan: u, flags: keyUnicode | keyUp})
-			follows = waitForApp(follows)
-		}
+		w.text(e.Text)
 	case stream.InputGamepad:
 		w.gamepad(e)
 	case stream.InputGamepadOff:
@@ -277,27 +270,58 @@ func (w *windowsInjector) inject(e *stream.InputEvent) {
 	}
 }
 
-// waitForApp waits until the program that has the focus has taken in the last
-// character of a text. Some, like the Notepad of Windows 11, look up which
-// character it was only later, and would find the next one. It reports
-// whether the program answers; if not, there is only a pause.
-func waitForApp(answers bool) bool {
-	// A program answers messages like these between two inputs. A new one is
-	// not at once back to take the next, hence the pauses.
+// text types text into the window that has the focus.
+func (w *windowsInjector) text(text string) {
+	hwnd := focusedWindow()
+	answers := waitForApp(hwnd, true)
+	// The text box of the new Notepad reads ahead when it is busy, and finds
+	// only then which characters were typed: the last one, several times.
+	// This kind can be given the characters themselves.
+	var class [32]uint16
+	procGetClassName.Call(hwnd, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
+	direct := hwnd != 0 && strings.HasPrefix(strings.ToLower(windows.UTF16ToString(class[:])), "richedit")
+	for _, u := range syscall.StringToUTF16(text) {
+		if u == 0 {
+			break
+		}
+		if direct {
+			const wmChar = 0x102
+			c := u
+			if c == '\n' {
+				c = '\r'
+			}
+			if r, _, _ := procPostMessage.Call(hwnd, wmChar, uintptr(c), 1); r != 0 {
+				continue
+			}
+			direct = false // not allowed: it belongs to an administrator
+		}
+		w.sendKey(keybdInput{scan: u, flags: keyUnicode})
+		w.sendKey(keybdInput{scan: u, flags: keyUnicode | keyUp})
+		// Others may do the same, if for shorter.
+		answers = waitForApp(hwnd, answers)
+	}
+}
+
+// focusedWindow is the one that gets the keys, 0 if unknown.
+func focusedWindow() uintptr {
+	info := guiThreadInfo{size: uint32(unsafe.Sizeof(guiThreadInfo{}))}
+	procGetGUIThreadInfo.Call(0, uintptr(unsafe.Pointer(&info)))
+	if info.focus == 0 {
+		return info.active
+	}
+	return info.focus
+}
+
+// waitForApp gives the program that owns the window time to take in the last
+// key, longer if it is busy. It reports whether the program answers; if not,
+// there is only a pause.
+func waitForApp(hwnd uintptr, answers bool) bool {
 	const wmNull, abortIfHung, pause = 0, 2, 8 * time.Millisecond
 	for range 3 {
-		if answers {
-			info := guiThreadInfo{size: uint32(unsafe.Sizeof(guiThreadInfo{}))}
-			procGetGUIThreadInfo.Call(0, uintptr(unsafe.Pointer(&info)))
-			hwnd := info.focus
-			if hwnd == 0 {
-				hwnd = info.active
-			}
-			if hwnd != 0 {
-				var result uintptr
-				r, _, _ := procSendMessageTimeout.Call(hwnd, wmNull, 0, 0, abortIfHung, 2000, uintptr(unsafe.Pointer(&result)))
-				answers = r != 0
-			}
+		if answers && hwnd != 0 {
+			var result uintptr
+			r, _, _ := procSendMessageTimeout.Call(hwnd, wmNull, 0, 0, abortIfHung, 2000, uintptr(unsafe.Pointer(&result)))
+			answers = r != 0
 		}
 		time.Sleep(pause)
 	}
