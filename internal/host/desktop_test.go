@@ -334,7 +334,7 @@ func TestDesktopAudio(t *testing.T) {
 	if in == nil || in.open == nil {
 		t.Skip("no way to capture system audio here")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	r, args, err := in.open(ctx)
 	if err != nil {
@@ -356,20 +356,28 @@ func TestDesktopAudio(t *testing.T) {
 	}
 	peak, bytes := 0.0, 0
 	buf := make([]byte, 4096)
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); {
+	start, heard := time.Now(), time.Duration(0)
+	// The rate is judged after 5 s. The player can take longer than that to
+	// start, the first time.
+	for time.Since(start) < 5*time.Second || peak < 0.001 && time.Since(start) < 20*time.Second {
 		n, err := io.ReadFull(r, buf)
 		if err != nil {
 			t.Fatal(err)
 		}
-		bytes += n
+		if time.Since(start) < 5*time.Second {
+			bytes += n
+		}
 		for i := 0; i+4 <= n; i += 4 {
 			peak = max(peak, math.Abs(float64(math.Float32frombits(binary.LittleEndian.Uint32(buf[i:])))))
+		}
+		if heard == 0 && peak >= 0.001 {
+			heard = time.Since(start)
 		}
 	}
 	r.Close()
 	time.Sleep(time.Second) // the capture logs what it saw
 	secs := float64(bytes) / 48000 / 8
-	t.Logf("%.1f s of audio in 5 s, peak %.3f", secs, peak)
+	t.Logf("%.1f s of audio in 5 s, peak %.3f, first heard after %v", secs, peak, heard.Round(time.Millisecond))
 	if secs < 4 || secs > 6.5 {
 		t.Errorf("got %.1f s of audio in 5 s", secs)
 	}
