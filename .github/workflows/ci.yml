@@ -21,7 +21,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       # The race detector needs cgo; release builds do not use it.
       CGO_ENABLED: "1"
@@ -58,6 +58,28 @@ jobs:
       - name: Install ffmpeg (Windows)
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
+      # Scream, an open source virtual sound card (test-signed: runners
+      # accept that).
+      - name: Install a virtual sound card (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\scream.zip"
+          Invoke-WebRequest https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne 'FA33E25F9A46C61E4E0CD83362C51C3D2A45C6FE4091AAD7507E240E40F1A520') { throw 'checksum mismatch' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\scream"
+          $drv = "$env:RUNNER_TEMP\scream\Install\driver\x64"
+          $cert = (Get-AuthenticodeSignature "$drv\Scream.sys").SignerCertificate
+          foreach ($name in 'TrustedPublisher', 'Root') {
+            $store = [System.Security.Cryptography.X509Certificates.X509Store]::new($name, 'LocalMachine')
+            $store.Open('ReadWrite'); $store.Add($cert); $store.Close()
+          }
+          & "$env:RUNNER_TEMP\scream\Install\helpers\devcon-x64.exe" install "$drv\Scream.inf" '*Scream'
+          Set-Service Audiosrv -StartupType Automatic
+          Start-Service Audiosrv
+          Start-Sleep 3
+          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
+          exit 0
 
       - name: go vet
         run: go vet ./...

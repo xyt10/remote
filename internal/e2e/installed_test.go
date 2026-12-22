@@ -3,16 +3,20 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"image/jpeg"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +38,7 @@ func TestInstalledHost(t *testing.T) {
 	if os.Getenv("REMOTE_INSTALLED_HOST") == "" {
 		t.Skip("set REMOTE_INSTALLED_HOST=1 on a machine with an installed host")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	cn, err := mesh.Start(ctx, mesh.Config{ControlURL: os.Getenv("REMOTE_CONTROL"), AuthKey: os.Getenv("REMOTE_AUTHKEY"),
 		Name: "laptop", StateDir: t.TempDir(), Logf: logf(t)})
@@ -70,6 +74,8 @@ func TestInstalledHost(t *testing.T) {
 		return st.Pending[0].PIN
 	}
 	var hello map[string]any
+	var sound [][]byte // Opus packets of the last stream, with withSound
+	withSound := false
 	// watch streams for a while and returns the last picture.
 	watch := func(codec, shot string, d time.Duration, during func(send func(any))) (msgs []map[string]any) {
 		t.Helper()
@@ -86,7 +92,8 @@ func TestInstalledHost(t *testing.T) {
 			b, _ := json.Marshal(v)
 			websocket.Message.Send(ws, string(b))
 		}
-		send(map[string]any{"type": "connect", "host": name, "video": stream.VideoParams{Codec: codec, FPS: 30, BitrateKbps: 8000}})
+		send(map[string]any{"type": "connect", "host": name, "audio": withSound, "video": stream.VideoParams{Codec: codec, FPS: 30, BitrateKbps: 8000}})
+		sound = nil
 		var data []byte // the last JPEG, or H.264 since the last keyframe
 		frames, tail := 0, 0
 		var end, firstFrame time.Time
@@ -118,6 +125,9 @@ func TestInstalledHost(t *testing.T) {
 					t.Logf("%s: notice %v", shot, m["notice"])
 				}
 				continue
+			}
+			if len(msg) > 14 && msg[0] == stream.KindAudio {
+				sound = append(sound, msg[14:])
 			}
 			if len(msg) < 14 || msg[0] != stream.KindVideo {
 				continue
@@ -223,6 +233,40 @@ func TestInstalledHost(t *testing.T) {
 		t.Logf("protected folder: %d %s", code, res.Error)
 	}
 
+	// What the computer plays arrives here.
+	tone := filepath.Join(t.TempDir(), "tone.wav")
+	if msg, err := exec.Command("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=880:duration=6", "-ar", "48000", "-ac", "2", tone).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, msg)
+	}
+	withSound = true
+	watch("jpeg", "installed-sound", 6*time.Second, func(func(any)) {
+		cmd := exec.Command("afplay", tone)
+		if runtime.GOOS == "windows" {
+			cmd = exec.Command("powershell", "-NoProfile", "-Command", "(New-Object Media.SoundPlayer '"+tone+"').PlaySync()")
+		}
+		if err := cmd.Start(); err != nil {
+			t.Error(err)
+			return
+		}
+		go cmd.Wait()
+	})
+	withSound = false
+	checkTone(t, sound)
+
+	if runtime.GOOS == "windows" {
+		watch("jpeg", "installed-gamepad", 3*time.Second, func(send func(any)) { testGamepad(t, send) })
+		if setUpUAC(t) {
+			watch("jpeg", "uac-prompt", 10*time.Second, func(func(any)) { triggerUAC(t) })
+			if !secureDesktop() {
+				t.Error("no administrator prompt on the secure desktop")
+			}
+			watch("jpeg", "uac-approved", 5*time.Second, func(send func(any)) { pressKeys(send, 56, 21) }) // Alt+Y
+			if !within(10*time.Second, func() bool { return uacDone() }) {
+				t.Error("the administrator prompt was not approved")
+			}
+		}
+	}
+
 	// Lock the screen while watching: the picture has to go on.
 	watch("h264", "locked-h264", 9*time.Second, func(send func(any)) {
 		send(map[string]any{"type": "action", "action": "lock"})
@@ -234,6 +278,141 @@ func TestInstalledHost(t *testing.T) {
 		watch("jpeg", "locked-sas", 5*time.Second, func(send func(any)) {
 			send(map[string]any{"type": "action", "action": "sas"})
 		})
+	}
+
+	// And unlock it again, with the password typed from afar.
+	password := os.Getenv("REMOTE_TEST_PASSWORD")
+	if password == "" {
+		t.Log("REMOTE_TEST_PASSWORD is not set: not unlocking")
+		return
+	}
+	if !secureDesktop() {
+		t.Error("the screen is not locked")
+	}
+	enter := func(send func(any)) {
+		time.Sleep(time.Second)
+		pressKeys(send, 14) // the space from before
+		typeText(send, password)
+		time.Sleep(500 * time.Millisecond)
+		pressKeys(send, 28)
+	}
+	watch("jpeg", "unlocked", 10*time.Second, enter)
+	if !within(10*time.Second, func() bool { return !secureDesktop() }) {
+		t.Fatal("the password did not unlock the screen")
+	}
+
+	// The sign-in screen nobody has signed in on yet, as after a start.
+	if runtime.GOOS != "windows" {
+		return
+	}
+	leaveConsole(t)
+	time.Sleep(8 * time.Second) // the service moves to the new session
+	if code := call("GET", "/api/files/list?"+q, nil, &list); code == 200 {
+		t.Error("files are served although nobody is signed in")
+	}
+	watch("jpeg", "signin", 5*time.Second, nil)
+	watch("jpeg", "signin-sas", 5*time.Second, func(send func(any)) {
+		send(map[string]any{"type": "action", "action": "sas"})
+	})
+	func() {
+		// Signing in ends this session's stream.
+		ws, err := websocket.Dial("ws"+strings.TrimPrefix(base, "http")+"/api/session", "", base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.Close()
+		send := func(v any) {
+			if b, ok := v.([]byte); ok {
+				websocket.Message.Send(ws, b)
+				return
+			}
+			b, _ := json.Marshal(v)
+			websocket.Message.Send(ws, string(b))
+		}
+		send(map[string]any{"type": "connect", "host": name, "video": stream.VideoParams{Codec: "jpeg", FPS: 5}})
+		go io.Copy(io.Discard, ws)
+		time.Sleep(3 * time.Second)
+		enter(send)
+		if !within(20*time.Second, onConsole) {
+			t.Fatal("signing in from the sign-in screen failed")
+		}
+	}()
+	time.Sleep(8 * time.Second)
+	watch("jpeg", "signed-in", 5*time.Second, nil)
+}
+
+func within(d time.Duration, f func() bool) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		if f() {
+			return true
+		}
+	}
+	return f()
+}
+
+// pressKeys presses keys together.
+func pressKeys(send func(any), codes ...byte) {
+	for _, c := range codes {
+		send([]byte{4, stream.InputKey, 0, c, 1})
+		time.Sleep(50 * time.Millisecond)
+	}
+	for i := len(codes) - 1; i >= 0; i-- {
+		send([]byte{4, stream.InputKey, 0, codes[i], 0})
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func typeText(send func(any), s string) {
+	send(append([]byte{byte(1 + len(s)), stream.InputText}, s...))
+}
+
+// checkTone decodes Opus packets and wants to hear something.
+func checkTone(t *testing.T, packets [][]byte) {
+	t.Helper()
+	var ogg bytes.Buffer
+	seq := uint32(0)
+	page := func(flags byte, granule uint64, body []byte) {
+		h := append([]byte("OggS"), 0, flags)
+		h = binary.LittleEndian.AppendUint64(h, granule)
+		h = binary.LittleEndian.AppendUint32(h, 1)
+		h = binary.LittleEndian.AppendUint32(h, seq)
+		h = append(h, 0, 0, 0, 0, byte(len(body)/255+1))
+		for n := len(body); n >= 0; n -= 255 {
+			h = append(h, byte(min(n, 255)))
+		}
+		h = append(h, body...)
+		crc := uint32(0)
+		for _, b := range h {
+			crc ^= uint32(b) << 24
+			for range 8 {
+				if crc&(1<<31) != 0 {
+					crc = crc<<1 ^ 0x04c11db7
+				} else {
+					crc <<= 1
+				}
+			}
+		}
+		binary.LittleEndian.PutUint32(h[22:], crc)
+		ogg.Write(h)
+		seq++
+	}
+	page(2, 0, append([]byte("OpusHead\x01\x02\x00\x00"), 0x80, 0xbb, 0, 0, 0, 0, 0))
+	page(0, 0, append([]byte("OpusTags"), make([]byte, 8)...))
+	for i, p := range packets {
+		page(0, uint64(i+1)*480, p)
+	}
+	cmd := exec.Command("ffmpeg", "-hide_banner", "-i", "pipe:0", "-af", "highpass=f=600,lowpass=f=1200,volumedetect", "-f", "null", "-")
+	cmd.Stdin = &ogg
+	out, err := cmd.CombinedOutput()
+	m := regexp.MustCompile(`max_volume: (-?[0-9.]+) dB`).FindSubmatch(out)
+	if err != nil || m == nil {
+		t.Errorf("sound: %d packets, %v %s", len(packets), err, out)
+		return
+	}
+	peak, _ := strconv.ParseFloat(string(m[1]), 64)
+	t.Logf("sound: %d packets, peak %.1f dB", len(packets), peak)
+	if len(packets) < 400 || peak < -40 {
+		t.Errorf("the tone did not arrive (%d packets, peak %.1f dB)", len(packets), peak)
 	}
 }
 

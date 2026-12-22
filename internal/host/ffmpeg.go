@@ -646,20 +646,27 @@ func startFFmpegAudio(path string, in *audioInput, logf func(string, ...any)) *f
 	a := &ffmpegAudio{out: make(chan []byte, 64), cancel: cancel}
 	go func() {
 		defer close(a.out)
-		for fails := 0; ctx.Err() == nil && fails < 3; fails++ {
+		for fails := 1; ctx.Err() == nil; fails++ {
 			start := time.Now()
 			err := a.runOnce(ctx, path, in)
 			if ctx.Err() != nil {
 				return
 			}
 			if time.Since(start) > 10*time.Second {
-				fails = 0
+				fails = 1
 			}
-			logf("host: audio capture stopped: %v", err)
+			// Headphones or speakers may be connected later, so keep trying,
+			// but quietly.
+			pause := time.Second
+			if fails <= 3 {
+				logf("host: audio capture stopped: %v", err)
+			} else {
+				pause = 10 * time.Second
+			}
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(time.Second):
+			case <-time.After(pause):
 			}
 		}
 	}()

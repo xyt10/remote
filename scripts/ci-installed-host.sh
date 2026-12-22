@@ -31,7 +31,19 @@ if [ "$RUNNER_OS" = macOS ]; then
   for _ in $(seq 20); do grep -q 重新启动以生效 "$log" && break; sleep 1; done
   sleep 5
 fi
-go test -count=1 -v -timeout 8m -run TestInstalledHost ./internal/e2e
+# A password this script knows, for unlocking the screen from afar (the
+# machine and its user are thrown away after the run).
+pw="Rd7-$(openssl rand -hex 4)"
+echo "::add-mask::$pw"
+if [ "$RUNNER_OS" = Windows ]; then
+  net.exe user "$USERNAME" "$pw" && export REMOTE_TEST_PASSWORD=$pw
+  sc.exe qc RemoteHost | grep START_TYPE
+  sc.exe qc RemoteHost | grep -q AUTO_START || { echo "the service does not start with Windows"; failed=1; }
+else
+  sudo dscl . -passwd "/Users/$(whoami)" "$pw" || sudo sysadminctl -resetPasswordFor "$(whoami)" -newPassword "$pw"
+  dscl . -authonly "$(whoami)" "$pw" && export REMOTE_TEST_PASSWORD=$pw
+fi
+go test -count=1 -v -timeout 12m -run TestInstalledHost ./internal/e2e
 result=$?
 # Small copies of the pictures, readable straight from the job log.
 echo "== pictures"

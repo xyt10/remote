@@ -5,6 +5,7 @@ package host
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"runtime"
@@ -24,6 +25,8 @@ func platformAudio(ffmpeg string, logf func(string, ...any)) (*audioInput, error
 		return startLoopback(ctx, logf)
 	}}, nil
 }
+
+var errDeviceChanged = errors.New("the playback device was changed")
 
 type pcmFormat struct {
 	rate, channels int
@@ -72,6 +75,11 @@ func loopback(ctx context.Context, w io.Writer, format *pcmFormat, ready chan<- 
 		return fmt.Errorf("no default playback device: %w", err)
 	}
 	defer dev.Release()
+	endpoint := func(d *wca.IMMDevice) (id string) {
+		d.GetId(&id)
+		return id
+	}
+	current := endpoint(dev)
 	var ac *wca.IAudioClient
 	if err := dev.Activate(wca.IID_IAudioClient, wca.CLSCTX_ALL, nil, &ac); err != nil {
 		return err
@@ -123,7 +131,7 @@ func loopback(ctx context.Context, w io.Writer, format *pcmFormat, ready chan<- 
 	// then, so the encoder keeps a steady clock and the client's buffer
 	// does not drain into a long gap.
 	silence := make([]byte, format.rate/100*block) // 10 ms
-	lastData := time.Now()
+	lastData, lastCheck := time.Now(), time.Now()
 	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -131,6 +139,19 @@ func loopback(ctx context.Context, w io.Writer, format *pcmFormat, ready chan<- 
 		case <-ctx.Done():
 			return nil
 		case <-tick.C:
+		}
+		if time.Since(lastCheck) > time.Second {
+			// Another device was chosen, or headphones plugged in: the
+			// capture starts again on that one.
+			lastCheck = time.Now()
+			var now *wca.IMMDevice
+			if enum.GetDefaultAudioEndpoint(wca.ERender, wca.EConsole, &now) == nil {
+				id := endpoint(now)
+				now.Release()
+				if id != current {
+					return errDeviceChanged
+				}
+			}
 		}
 		got := false
 		for {
