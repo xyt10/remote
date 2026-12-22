@@ -291,10 +291,14 @@ func TestDesktopTyping(t *testing.T) {
 	press(mod, 46) // copy
 	var got string
 	eventually(10*time.Second, func() bool { got, _ = cb.Read(); return got != "nothing copied" })
-	if b := desktopShot(t); b != nil {
-		saveShot(t, "typing.jpg", b)
+	ok, shot := strings.TrimSpace(got) == "Hi "+text, "typing.jpg"
+	if !ok {
+		shot = "typing-failed.jpg"
 	}
-	if strings.TrimSpace(got) != "Hi "+text {
+	if b := desktopShot(t); b != nil {
+		saveShot(t, shot, b)
+	}
+	if !ok {
 		t.Errorf("the editor contains %q, want %q", got, "Hi "+text)
 	}
 }

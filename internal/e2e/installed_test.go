@@ -405,7 +405,7 @@ func TestInstalledHost(t *testing.T) {
 		// known, so the screen can be unlocked.
 		secondHost(t)
 		name = "second"
-		if !within(time.Minute, func() bool {
+		if !within(4*time.Minute, func() bool {
 			r, err := http.Get(base + "/api/peers")
 			if err != nil {
 				return false

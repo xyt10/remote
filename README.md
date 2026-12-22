@@ -66,7 +66,7 @@ remote coord
 
 - 在**被连的电脑**上点"安装"。
   - Windows 会请你确认管理员权限。之后开机就能连，锁屏、登录界面、管理员确认框都能远程操作。
-  - Mac 会请你在系统设置里打开「屏幕录制」和「辅助功能」，打开后自动生效。
+  - Mac 会请你输入一次管理员密码（登录界面也要能连，点"取消"就只在登录后能连），再在系统设置里打开「屏幕录制」和「辅助功能」，打开后自动生效。
 - 在**你手边的电脑**上点"打开客户端"，会列出网络里的主机，点一下就连。
 
 **3. 第一次连接要配对**：主机的屏幕上会弹出一个 4 位 PIN，把它输进客户端的对话框，以后就不用再输了。PIN 也显示在主机的设置页和管理页 `http://127.0.0.1:47990`。这和 Moonlight 第一次连 Sunshine 要输 PIN 是一回事：证明两台电脑都在你手上。
@@ -199,7 +199,7 @@ remote client -control 'http://1.2.3.4:7470#密钥'
 | | 抓屏 | 编码 | 声音 | 键鼠 | 手柄 | 开机自启 |
 |---|---|---|---|---|---|---|
 | Windows | ✅ DXGI 桌面复制（ddagrab），旧版 ffmpeg 退回 gdigrab | ✅ NVENC / QSV / AMF / x264 | ✅ WASAPI 回环，什么都不用装 | ✅ SendInput（扫描码） | ✅ 虚拟 Xbox 360（需装 ViGEmBus 驱动） | ✅ 系统服务（开机即可，不用登录） |
-| macOS | ✅ AVFoundation | ✅ VideoToolbox / x264 | ✅ macOS 13 起直接采集；更早的需要回环声卡 BlackHole | ✅ Quartz 事件（CGEvent） | ❌ 系统不允许（见下） | ✅ LaunchAgent（登录后） |
+| macOS | ✅ AVFoundation | ✅ VideoToolbox / x264 | ✅ macOS 13 起直接采集；更早的需要回环声卡 BlackHole | ✅ Quartz 事件（CGEvent） | ❌ 系统不允许（见下） | ✅ LaunchAgent（登录后，以及登录界面） |
 | Linux (X11) | ✅ x11grab | ✅ NVENC / VAAPI / QSV / x264 | ✅ PulseAudio / PipeWire | ✅ uinput | ✅ uinput（模拟 Xbox 360） | ✅ systemd 用户服务 |
 | Linux (Wayland) | 需自定义 `-capture`（kmsgrab / pipewire） | ✅ | ✅ | ✅ uinput | ✅ | ✅ |
 
@@ -232,10 +232,14 @@ remote client -control 'http://1.2.3.4:7470#密钥'
   - **辅助功能**（系统设置 → 隐私与安全性 → 辅助功能）：没有它系统会悄悄丢掉键鼠事件。
   - 授权给谁：用 `remote install host` 或设置页安装时，程序会装成 `~/Applications/Remote.app`，列表里就叫 **Remote**；在终端里直接运行 `remote host` 时是你的**终端**。
   - **更新版本后要重新授权**：程序没有用苹果的开发者证书签名，系统按内容识别它。重新安装时会自动清掉旧的授权，让系统再问一次。
-  - macOS 15 起，系统会定期（约每月）再问一次是否继续允许屏幕录制，需要在主机前点"允许"。
+  - macOS 15 起，系统会定期（约每月）再问一次是否继续允许屏幕录制，点"允许"即可，远程点也行；第一次连到登录界面时也会问一次。
   - 如果弹出"允许查找本地网络上的设备"，请允许，否则同一局域网里的直连会失败，只能走中继。
-- **开机自启**：登录后才运行。打开了 FileVault 的 Mac 重启后要有人在电脑前输一次密码；没开的话可以设置自动登录。
-- **锁屏**：锁定后仍然能看到锁屏画面，并往密码框里输入、回车提交（在 macOS 15 的 Intel 机器和 macOS 26 的 Apple 芯片机器上试过，更早的版本没试过；测试机器的真实密码拿不到，所以"密码正确后解锁"这最后一步没有自动测试）。
+- **登录界面**：没人登录时（开机后、注销后、选了"登录窗口…"）也能连，远程输入密码登录。安装时要输一次管理员密码，因为这部分以 root 身份运行（`/Library/LaunchAgents/com.remote.host.login.plist`，程序放在 `/Library/Application Support/Remote`）；加 `-as-user`，或者在管理员确认里点"取消"，就不装这部分。
+  - 它和登录后的主机是同一个名字、同一份密钥和配对，两份轮流上线。登录的那一刻连接会断开，几秒后重新连上。配对要在登录后做，登录界面只接受已经配对的设备。
+  - 登录界面上没有声音、文件传输和剪贴板同步；"输入文字"只支持美式键盘上的字符。
+  - Mac 正被**另一个用户**使用时连不上，那个用户自己装了主机才行。
+  - **打开了 FileVault 的 Mac 重启后**，要先有人在电脑前输一次密码：这时磁盘还没解锁，系统和网络都没启动，任何远程软件都连不上。这是系统的限制。之后的注销、锁屏不受影响。自己远程重启时，可以在终端里用系统自带的 `sudo fdesetup authrestart`，它会跳过这一步（`fdesetup supportsauthrestart` 能查这台 Mac 支不支持；这一条没有自动测试）。
+- **锁屏**：锁定后仍然能看到锁屏画面，并往密码框里输入、回车提交就解锁了（在 macOS 15 的 Intel 机器和 macOS 26 的 Apple 芯片机器上试过，更早的版本没试过）。
 - **声音**：macOS 13 起通过 ScreenCaptureKit 直接采集，用的是同一个「屏幕录制」权限，不用装任何东西。更早的版本没有这个接口，需要回环声卡 [BlackHole](https://github.com/ExistentialAudio/BlackHole)：`remote setup` 会安装内置的安装包，然后打开"音频 MIDI 设置"，在里面建一个"多输出设备"（扬声器 + BlackHole）并设为系统输出。
 - **手柄**：macOS 不允许普通程序创建虚拟手柄（需要苹果签发的 DriverKit 驱动），所以 Mac 主机不支持手柄。Sunshine 在 Mac 上也不支持。
 - 这些功能直接调用系统框架（通过 purego），不需要 cgo，可以从任何平台交叉编译。
@@ -257,7 +261,7 @@ remote uninstall host
 参数和 `remote host` 一样。`install` 会先检查参数，然后按系统设置自启：
 
 - **Windows**：系统服务（见上面"Windows 主机"）；`-as-user` 时是登录时运行的计划任务
-- **macOS**：LaunchAgent，登录后运行，日志在 `~/Library/Logs/remote-host.log`
+- **macOS**：LaunchAgent，登录后运行，日志在 `~/Library/Logs/remote-host.log`；另有一份在登录界面运行（见上面"macOS 主机"），日志在 `/Library/Logs/remote-host-login.log`；`-as-user` 时没有后一份
 - **Linux**：图形会话里的 systemd 用户服务，登录后运行
 
 `remote install client ...` 也可以用，自启时默认不弹浏览器。
@@ -303,7 +307,7 @@ go run ./cmd/remote coord ... # 本地跑
 
 端到端测试（`internal/e2e`）在一个进程里起协调服务器、主机、客户端，通过客户端的网页接口完整走一遍：先输错 PIN、再输对、开始串流、收视频帧和声音包、发键鼠事件并在主机侧核对。分别覆盖了 JPEG、H.264 直连、H.264 纯中继、H.264 + 10% 丢包。另有测试检查：取消配对会立刻断开正在进行的串流并通知网页，别的设备连上又断开不会松开正在操作的那台按住的键；剪贴板双向同步；文件上传（含路径穿越、重名）、列目录、下载，以及没令牌、跨站、未配对时被拒绝；串流中途切换显示器后画面马上恢复。
 
-CI（`.github/workflows/ci.yml`）还会在 Windows Server 2025、Windows 11（ARM）、Apple 芯片和 Intel 的 Mac 的真实桌面上跑：`TestDesktop*` 抓真实屏幕、移动鼠标、按键、往记事本 / 文本编辑里打字、录系统声音；`scripts/ci-installed-host.sh` 像用户那样安装主机，再从另一个节点连进去看画面、听声音、传文件、锁屏。Windows 上还会读回虚拟手柄的按键（只在 Windows 11 上）、点出管理员确认框并输入密码批准、输入密码解锁，以及断开当前用户后从登录界面登录。这些机器没有显卡，所以硬件编码没有自动测试。这些测试会动键盘鼠标，平时不运行，要设 `REMOTE_DESKTOP_TEST=1`。
+CI（`.github/workflows/ci.yml`）还会在 Windows Server 2025、Windows 11（ARM）、Apple 芯片和 Intel 的 Mac 的真实桌面上跑：`TestDesktop*` 抓真实屏幕、移动鼠标、按键、往记事本 / 文本编辑里打字、录系统声音；`scripts/ci-installed-host.sh` 像用户那样安装主机，再从另一个节点连进去看画面、听声音、传文件、锁屏。Windows 上还会读回虚拟手柄的按键（只在 Windows 11 上）、点出管理员确认框并输入密码批准、输入密码解锁，以及断开当前用户后从登录界面登录。Mac 上也会切到登录界面、远程输入用户名和密码登录，再锁屏、用密码解锁。这些机器没有显卡，所以硬件编码没有自动测试。这些测试会动键盘鼠标，平时不运行，要设 `REMOTE_DESKTOP_TEST=1`。
 
 代码结构：
 
@@ -326,5 +330,4 @@ internal/e2e        端到端测试
 - 剪贴板里的图片和文件（现在只同步文字）。
 - 手柄震动回传。
 - 路由器端口映射（UPnP / NAT-PMP）和多中继选择；两边都是对称型 NAT 时只能走中继。
-- Mac 的登录窗口（FileVault 解锁、注销之后）：要有人在电脑前登录。
 - 网络唤醒（Wake-on-LAN）。

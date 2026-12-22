@@ -37,12 +37,16 @@ func openEditor(t *testing.T, ctx context.Context, file string) func() {
 	}
 	// The one of Windows 11 can take long to start the first time.
 	if !eventually(40*time.Second, func() bool {
-		var class [16]uint16
+		className := func(hwnd uintptr) string {
+			var class [32]uint16
+			procGetClassName.Call(hwnd, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
+			return windows.UTF16ToString(class[:])
+		}
 		front, _, _ := procGetForeground.Call()
-		procGetClassName.Call(front, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
-		return windows.UTF16ToString(class[:]) == "Notepad"
+		// Its window is there well before the text box is.
+		return className(front) == "Notepad" && strings.Contains(className(focusedWindow()), "Edit")
 	}) {
-		t.Error("Notepad does not come to the front")
+		t.Error("Notepad does not come to the front, ready for text")
 	}
 	return func() { exec.Command("taskkill", "/F", "/IM", "notepad.exe").Run(); cmd.Wait() }
 }
