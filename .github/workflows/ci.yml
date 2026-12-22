@@ -78,6 +78,12 @@ jobs:
           }
           (New-Object -ComObject WScript.Shell).SendKeys('{ESC}')
           exit 0
+      # The tests listen on the network, and the question whether they may
+      # covers the desktop. The installed host brings its own rule.
+      - name: No questions from the firewall (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: Set-NetFirewallProfile -All -NotifyOnListen False
       # Scream, an open source virtual sound card (test-signed: runners
       # accept that).
       - name: Install a virtual sound card (Windows)
