@@ -1,0 +1,35 @@
+//go:build windows
+
+package host
+
+import (
+	"context"
+	"os/exec"
+	"testing"
+	"unsafe"
+)
+
+func pointerSpace() (x, y, w, h float64) {
+	sw, sh := screenSize()
+	return 0, 0, float64(sw), float64(sh)
+}
+
+func pointerPos() (float64, float64) {
+	var p struct{ x, y int32 }
+	user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&p)))
+	return float64(p.x), float64(p.y)
+}
+
+func keyIsDown(code uint16) bool {
+	vk := map[uint16]uintptr{42: 0xA0, 29: 0xA2, 97: 0xA3, 183: 0x7C, 103: 0x26}[code]
+	r, _, _ := user32.NewProc("GetAsyncKeyState").Call(vk)
+	return r&0x8000 != 0
+}
+
+func openEditor(t *testing.T, ctx context.Context, file string) func() {
+	cmd := exec.CommandContext(ctx, "notepad.exe", file)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return func() { exec.Command("taskkill", "/F", "/IM", "notepad.exe").Run(); cmd.Wait() }
+}

@@ -1,0 +1,336 @@
+package host
+
+import (
+	"bytes"
+	"context"
+	"image"
+	"image/jpeg"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/xyt10/remote/internal/stream"
+)
+
+// These tests take over a real desktop: they capture it, move its mouse and
+// type into a real application. They only run when REMOTE_DESKTOP_TEST is
+// set, on CI runners that nobody is using. REMOTE_DESKTOP_OUT, if set, is a
+// directory that receives the captured pictures.
+
+func needDesktop(t *testing.T) {
+	if os.Getenv("REMOTE_DESKTOP_TEST") == "" {
+		t.Skip("set REMOTE_DESKTOP_TEST=1 to let the tests take over this desktop")
+	}
+}
+
+func saveShot(t *testing.T, name string, b []byte) {
+	if dir := os.Getenv("REMOTE_DESKTOP_OUT"); dir != "" {
+		os.MkdirAll(dir, 0o755)
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
+			t.Log(err)
+		}
+	}
+}
+
+// contrast is the standard deviation of the picture's brightness: 0 for a
+// blank screen, which is what a capture without permission delivers.
+func contrast(img image.Image) float64 {
+	b := img.Bounds()
+	var n, sum, sq float64
+	for y := b.Min.Y; y < b.Max.Y; y += 7 {
+		for x := b.Min.X; x < b.Max.X; x += 7 {
+			r, g, bl, _ := img.At(x, y).RGBA()
+			v := float64(r+g+bl) / 3 / 257
+			n++
+			sum += v
+			sq += v * v
+		}
+	}
+	return math.Sqrt(math.Max(0, sq/n-(sum/n)*(sum/n)))
+}
+
+func checkPicture(t *testing.T, name string, b []byte) image.Image {
+	t.Helper()
+	img, err := jpeg.Decode(bytes.NewReader(b))
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	saveShot(t, name+".jpg", b)
+	c := contrast(img)
+	t.Logf("%s: %v, contrast %.1f", name, img.Bounds().Size(), c)
+	if c < 2 {
+		t.Errorf("%s: the picture is blank", name)
+	}
+	return img
+}
+
+func desktopFFmpeg(t *testing.T) string {
+	p, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// h264ToJPEG decodes the last picture of an H.264 stream.
+func h264ToJPEG(t *testing.T, ffmpeg string, data []byte) []byte {
+	in := filepath.Join(t.TempDir(), "in.h264")
+	if err := os.WriteFile(in, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "out.jpg")
+	msg, err := exec.Command(ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "h264", "-i", in, "-update", "1", "-q:v", "3", out).CombinedOutput()
+	if err != nil {
+		t.Fatalf("decode: %v: %s", err, msg)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func collect(t *testing.T, v VideoSource, d time.Duration) (frames []*encodedFrame, first time.Duration) {
+	t.Helper()
+	start := time.Now()
+	limit := time.After(25 * time.Second)
+	var stop <-chan time.Time
+	for {
+		select {
+		case f, ok := <-v.Frames():
+			if !ok {
+				t.Fatalf("capture ended: %v", v.Err())
+			}
+			if first == 0 {
+				first = time.Since(start)
+				stop = time.After(d)
+			}
+			frames = append(frames, f)
+		case <-stop:
+			return frames, first
+		case <-limit:
+			t.Fatal("no picture within 25 s")
+		}
+	}
+}
+
+func TestDesktopCapture(t *testing.T) {
+	needDesktop(t)
+	ff := desktopFFmpeg(t)
+	enc := DetectEncoder(ff)
+	t.Logf("encoder %s", enc)
+	cfg := FFmpegConfig{Path: ff, Capture: "auto", Encoder: enc, GOP: 2 * time.Second, Logf: testLogf(t), disp: pickDisplay(listDisplays(), 0)}
+	check := func(name string, cfg FFmpegConfig) {
+		t.Run(name, func(t *testing.T) {
+			v, err := startFFmpegVideo(cfg, stream.VideoParams{Codec: "h264", FPS: 30, BitrateKbps: 8000})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer v.Close()
+			frames, first := collect(t, v, 5*time.Second)
+			var all []byte
+			for _, f := range frames {
+				all = append(all, f.data...)
+			}
+			t.Logf("first frame after %v, then %d frames in 5 s, %d bytes", first, len(frames), len(all))
+			checkPicture(t, "h264-"+name, h264ToJPEG(t, ff, all))
+			if len(frames) < 50 {
+				t.Errorf("only %d frames in 5 s", len(frames))
+			}
+		})
+	}
+	check("auto", cfg)
+	if runtime.GOOS == "windows" {
+		gdi := cfg
+		gdi.Capture = "-f gdigrab -framerate {fps} -draw_mouse 1 -i desktop"
+		check("gdigrab", gdi)
+	}
+	t.Run("jpeg", func(t *testing.T) {
+		p := stream.VideoParams{Codec: "jpeg", FPS: 10, Quality: 70}
+		var v VideoSource
+		var err error
+		if nativeScreenshot {
+			v = startJPEGVideo(p, false, cfg.disp, testLogf(t))
+		} else {
+			v, err = startFFmpegJPEG(cfg, p)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer v.Close()
+		frames, first := collect(t, v, 2*time.Second)
+		t.Logf("first frame after %v, then %d frames in 2 s", first, len(frames))
+		img := checkPicture(t, "jpeg", frames[len(frames)-1].data)
+		if w, h := screenSize(); img.Bounds().Dx() != w || img.Bounds().Dy() != h {
+			t.Errorf("picture is %v, screen is %dx%d", img.Bounds().Size(), w, h)
+		}
+	})
+}
+
+func eventually(d time.Duration, f func() bool) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if f() {
+			return true
+		}
+	}
+	return f()
+}
+
+func TestDesktopMouse(t *testing.T) {
+	needDesktop(t)
+	inj := newInjector(InjectorOptions{Logf: testLogf(t)})
+	defer inj.Close()
+	x0, y0, w, h := pointerSpace()
+	near := func(px, py float64) func() bool {
+		return func() bool {
+			x, y := pointerPos()
+			return math.Abs(x-px) <= 2 && math.Abs(y-py) <= 2
+		}
+	}
+	for _, p := range [][2]float64{{0.25, 0.25}, {0.75, 0.6}, {0.5, 0.5}, {1, 1}, {0.3, 0.7}} {
+		inj.Inject(&stream.InputEvent{Type: stream.InputMouseAbs, X: int32(p[0] * 65535), Y: int32(p[1] * 65535)})
+		wx, wy := x0+p[0]*(w-1), y0+p[1]*(h-1)
+		if !eventually(2*time.Second, near(wx, wy)) {
+			x, y := pointerPos()
+			t.Errorf("pointer at %v,%v, want %v,%v", x, y, wx, wy)
+		}
+	}
+	x, y := pointerPos()
+	inj.Inject(&stream.InputEvent{Type: stream.InputMouseRel, X: 40, Y: -30})
+	if !eventually(2*time.Second, func() bool { nx, ny := pointerPos(); return nx > x && ny < y }) {
+		nx, ny := pointerPos()
+		t.Errorf("relative move: %v,%v -> %v,%v", x, y, nx, ny)
+	}
+}
+
+func TestDesktopKeys(t *testing.T) {
+	needDesktop(t)
+	inj := newInjector(InjectorOptions{Logf: testLogf(t)})
+	defer inj.Close()
+	for name, code := range map[string]uint16{"left shift": 42, "left ctrl": 29, "F13": 183, "right ctrl": 97, "up": 103} {
+		inj.Inject(&stream.InputEvent{Type: stream.InputKey, Code: code, Down: true})
+		if !eventually(2*time.Second, func() bool { return keyIsDown(code) }) {
+			t.Errorf("%s is not down", name)
+		}
+		inj.Inject(&stream.InputEvent{Type: stream.InputKey, Code: code})
+		if !eventually(2*time.Second, func() bool { return !keyIsDown(code) }) {
+			t.Errorf("%s is still down", name)
+		}
+	}
+	inj.Inject(&stream.InputEvent{Type: stream.InputKey, Code: 42, Down: true})
+	eventually(2*time.Second, func() bool { return keyIsDown(42) })
+	inj.ReleaseAll()
+	if !eventually(2*time.Second, func() bool { return !keyIsDown(42) }) {
+		t.Error("ReleaseAll left shift down")
+	}
+}
+
+// Typing into a real editor: keys, a shortcut and Unicode text, read back
+// through the clipboard.
+func TestDesktopTyping(t *testing.T) {
+	needDesktop(t)
+	file := filepath.Join(t.TempDir(), "typed.txt")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopEditor := openEditor(t, ctx, file)
+	defer stopEditor()
+	time.Sleep(5 * time.Second)
+	inj := newInjector(InjectorOptions{Logf: testLogf(t)})
+	defer inj.Close()
+	press := func(codes ...uint16) {
+		for _, c := range codes {
+			inj.Inject(&stream.InputEvent{Type: stream.InputKey, Code: c, Down: true})
+			time.Sleep(30 * time.Millisecond)
+		}
+		for i := len(codes) - 1; i >= 0; i-- {
+			inj.Inject(&stream.InputEvent{Type: stream.InputKey, Code: codes[i]})
+			time.Sleep(30 * time.Millisecond)
+		}
+	}
+	inj.Inject(&stream.InputEvent{Type: stream.InputMouseAbs, X: 32768, Y: 32768})
+	time.Sleep(100 * time.Millisecond)
+	for _, down := range []bool{true, false} {
+		inj.Inject(&stream.InputEvent{Type: stream.InputMouseBtn, Button: 0, Down: down})
+		time.Sleep(50 * time.Millisecond)
+	}
+	cb := newClipboard()
+	cb.Write("nothing copied")
+	press(42, 35) // Shift+H
+	press(23)     // i
+	press(57)     // space
+	const text = "你好 café 😀 Zażółć"
+	inj.Inject(&stream.InputEvent{Type: stream.InputText, Text: text})
+	time.Sleep(time.Second)
+	mod := uint16(29) // Ctrl
+	if runtime.GOOS == "darwin" {
+		mod = 125 // Command
+	}
+	press(mod, 30) // select all
+	time.Sleep(300 * time.Millisecond)
+	press(mod, 46) // copy
+	var got string
+	eventually(3*time.Second, func() bool { got, _ = cb.Read(); return got != "nothing copied" })
+	if b := desktopShot(t); b != nil {
+		saveShot(t, "typing.jpg", b)
+	}
+	if strings.TrimSpace(got) != "Hi "+text {
+		t.Errorf("the editor contains %q, want %q", got, "Hi "+text)
+	}
+}
+
+// desktopShot takes one picture of the default display.
+func desktopShot(t *testing.T) []byte {
+	in, err := captureArgs(desktopFFmpeg(t), "auto", 30, pickDisplay(listDisplays(), 0))
+	if err != nil {
+		t.Log(err)
+		return nil
+	}
+	args := append([]string{"-hide_banner", "-loglevel", "error", "-nostdin"}, in...)
+	args = append(args, "-frames:v", "1", "-f", "mjpeg", "-q:v", "4", "pipe:1")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	b, err := exec.CommandContext(ctx, desktopFFmpeg(t), args...).Output()
+	if err != nil {
+		t.Logf("screenshot: %v", err)
+		return nil
+	}
+	return b
+}
+
+func TestDesktopAudio(t *testing.T) {
+	needDesktop(t)
+	in, err := platformAudio(desktopFFmpeg(t), testLogf(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in == nil {
+		t.Log("no audio source on this machine")
+		return
+	}
+	a := startFFmpegAudio(desktopFFmpeg(t), in, testLogf(t))
+	defer a.Close()
+	n := 0
+	limit := time.After(8 * time.Second)
+	for n < 50 {
+		select {
+		case _, ok := <-a.Packets():
+			if !ok {
+				t.Logf("audio ended after %d packets", n)
+				return
+			}
+			n++
+		case <-limit:
+			t.Logf("only %d audio packets (runners have no sound card)", n)
+			return
+		}
+	}
+	t.Logf("%d audio packets", n)
+}

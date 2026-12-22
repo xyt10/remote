@@ -52,6 +52,22 @@ jobs:
           go build -o remote-bin ./cmd/remote
           ./remote-bin version
 
+      # The runners have a real desktop that nobody uses: capture it, move
+      # its mouse and type into an editor.
+      - name: Real desktop (Windows, macOS)
+        if: runner.os != 'Linux'
+        env:
+          REMOTE_DESKTOP_TEST: "1"
+          REMOTE_DESKTOP_OUT: ${{ github.workspace }}/desktop-out
+        run: go test -count=1 -v -timeout 10m -run TestDesktop ./internal/host
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os != 'Linux'
+        with:
+          name: desktop-${{ runner.os }}
+          path: desktop-out
+          if-no-files-found: ignore
+          retention-days: 3
+
   cross:
     name: cross-compile and release builds
     runs-on: ubuntu-latest
