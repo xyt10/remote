@@ -77,6 +77,8 @@ else
   launchctl list | grep com.remote
   cat ~/Library/Logs/remote-host.log
   echo "-- sign-in screen"
+  # What it is doing, if it is still there.
+  if [ $result != 0 ]; then ps aux | grep -i "[f]fmpeg\|[l]ogin-host"; sudo pkill -QUIT -f login-host; sleep 2; fi
   sudo cat /Library/Logs/remote-host-login.log /Library/Logs/remote-host-login.log.crash
   echo "-- second user"
   sudo cat /Users/remotetest/Library/Logs/remote-host.log

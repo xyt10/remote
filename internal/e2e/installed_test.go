@@ -100,6 +100,9 @@ func TestInstalledHost(t *testing.T) {
 		dialed := time.Now()
 		for end.IsZero() || time.Now().Before(end) {
 			ws.SetReadDeadline(time.Now().Add(30 * time.Second))
+			if end.IsZero() && time.Since(dialed) > time.Minute {
+				t.Fatalf("%s: no picture", shot)
+			}
 			var msg []byte
 			if err := websocket.Message.Receive(ws, &msg); err != nil {
 				t.Fatalf("%s: %v after %d frames", shot, err, frames)
@@ -336,8 +339,16 @@ func TestInstalledHost(t *testing.T) {
 	watch("jpeg", "signin", 5*time.Second, nil)
 	if runtime.GOOS == "darwin" {
 		// macOS 15 asks once more whether this program may record the
-		// screen; Enter allows it.
-		watch("jpeg", "signin-allowed", 6*time.Second, func(send func(any)) { pressKeys(send, 28) })
+		// screen: click on Allow, in the middle at 43 % of the height.
+		watch("jpeg", "signin-allowed", 6*time.Second, func(send func(any)) {
+			send([]byte{5, stream.InputMouseAbs, 0x80, 0, 0x6D, 0x30})
+			time.Sleep(500 * time.Millisecond)
+			for _, down := range []byte{1, 0} {
+				send([]byte{3, stream.InputMouseBtn, 0, down})
+				time.Sleep(100 * time.Millisecond)
+			}
+		})
+		watch("jpeg", "signin-ready", 5*time.Second, nil)
 	}
 	if slices.Contains(features, any("sas")) {
 		watch("jpeg", "signin-sas", 5*time.Second, func(send func(any)) {
