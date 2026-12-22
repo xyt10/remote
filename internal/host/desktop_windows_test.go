@@ -56,7 +56,11 @@ func pinWindowVisible(t *testing.T) bool {
 	var r struct{ l, t, r, b int32 }
 	pinUser32.NewProc("GetWindowRect").Call(h, uintptr(unsafe.Pointer(&r)))
 	x, y := (r.l+r.r)/2, (r.t+r.b)/2
-	at, _, _ := pinUser32.NewProc("WindowFromPoint").Call(uintptr(uint32(x)) | uintptr(uint32(y))<<32)
+	point := []uintptr{uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32)}
+	if unsafe.Sizeof(h) == 4 {
+		point = []uintptr{uintptr(x), uintptr(y)}
+	}
+	at, _, _ := pinUser32.NewProc("WindowFromPoint").Call(point...)
 	const root = 2
 	top, _, _ := pinUser32.NewProc("GetAncestor").Call(at, root)
 	style, _, _ := pinUser32.NewProc("GetWindowLongW").Call(h, ^uintptr(19)) // GWL_EXSTYLE
