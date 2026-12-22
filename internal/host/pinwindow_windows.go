@@ -66,6 +66,10 @@ var (
 				if other != 0 && other != me {
 					attached, _, _ = procAttachInput.Call(me, other, 1)
 				}
+				// Or unless it had the last input: an empty mouse event will
+				// do. It is all there is when no window is in front.
+				in := mouseINPUT{typ: inputMouse}
+				procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 				procSetWindowPos.Call(hwnd, topmost, 0, 0, 0, 0, noSize|noMove|noActivate)
 				if attached != 0 {
 					procAttachInput.Call(me, other, 0)

@@ -64,6 +64,8 @@ func pinWindowVisible(t *testing.T) bool {
 	const root = 2
 	top, _, _ := pinUser32.NewProc("GetAncestor").Call(at, root)
 	style, _, _ := pinUser32.NewProc("GetWindowLongW").Call(h, ^uintptr(19)) // GWL_EXSTYLE
+	front, _, _ := procGetForeground.Call()
+	t.Logf("window in front: %#x", front)
 	t.Logf("window %#x visible %d iconic %d at %v, extended style %#x, on top there: %#x", h, visible, iconic, r, uint32(style), top)
 	return h != 0 && visible != 0 && iconic == 0 && top == h
 }

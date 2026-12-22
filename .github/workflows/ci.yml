@@ -66,8 +66,16 @@ jobs:
           reg.exe add HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE /v DisablePrivacyExperience /t REG_DWORD /d 1 /f
           reg.exe add HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced /v StartShownOnUpgrade /t REG_DWORD /d 1 /f
           Get-Process WWAHost, WebViewHost, UserOOBEBroker, CloudExperienceHostBroker -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName; Stop-Process $_ -Force }
-          Start-Sleep 15
-          # The start menu opens by itself then.
+          # The start menu and an offer to install WSL open by themselves then.
+          Get-CimInstance Win32_StartupCommand | Format-Table Command, Location -Wrap
+          $until = (Get-Date).AddSeconds(60)
+          while ((Get-Date) -lt $until) {
+            Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | ForEach-Object {
+              "$($_.CommandLine), started by $((Get-Process -Id $_.ParentProcessId -ErrorAction SilentlyContinue).ProcessName)"
+              Stop-Process $_.ProcessId -Force -ErrorAction SilentlyContinue
+            }
+            Start-Sleep 2
+          }
           (New-Object -ComObject WScript.Shell).SendKeys('{ESC}')
           exit 0
       # Scream, an open source virtual sound card (test-signed: runners

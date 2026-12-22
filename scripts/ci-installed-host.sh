@@ -37,6 +37,11 @@ pw="Rd7-$(openssl rand -hex 4)"
 echo "::add-mask::$pw"
 if [ "$RUNNER_OS" = Windows ]; then
   net.exe user "$USERNAME" "$pw" && export REMOTE_TEST_PASSWORD=$pw
+  # The administrator prompt picks one of the administrators by itself.
+  for u in $(powershell.exe -NoProfile -Command 'Get-LocalUser | Where-Object Enabled | Where-Object { (Get-LocalGroupMember -SID S-1-5-32-544).SID -contains $_.SID } | ForEach-Object Name' | tr -d '\r'); do
+    echo "administrator $u"
+    net.exe user "$u" "$pw"
+  done
   # The runner signs in by itself with the old password.
   for v in AutoAdminLogon ForceAutoLogon; do
     MSYS_NO_PATHCONV=1 reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' /v $v /t REG_SZ /d 0 /f >/dev/null
@@ -44,10 +49,14 @@ if [ "$RUNNER_OS" = Windows ]; then
   sc.exe qc RemoteHost | grep START_TYPE
   sc.exe qc RemoteHost | grep -q AUTO_START || { echo "the service does not start with Windows"; failed=1; }
 else
-  # Nobody knows the user's own password here, and macOS lets it be changed
-  # only with the old one. The test types this one, which is wrong, to show
-  # that it gets into the password box and is submitted.
+  # Only an administrator with a password can set the user's: make one.
+  me=$(whoami)
+  sudo sysadminctl -addUser remotetest -fullName "Remote Test" -password "$pw" -admin 2>&1 | grep -v -- ---
+  sudo sysadminctl -adminUser remotetest -adminPassword "$pw" -resetPasswordFor "$me" -newPassword "$pw" 2>&1 | grep -v -- ---
   export REMOTE_TEST_PASSWORD=$pw
+  # Where macOS refuses that, the test types a wrong password, which at least
+  # shows that it gets into the password box and is submitted.
+  if dscl . -authonly "$me" "$pw"; then echo "the user's password is known"; else export REMOTE_TEST_PASSWORD_WRONG=1; fi
 fi
 go test -count=1 -v -timeout 12m -run TestInstalledHost ./internal/e2e
 result=$?

@@ -21,5 +21,3 @@ func testGamepad(*testing.T, func(any)) {}
 func setUpUAC(*testing.T) bool          { return false }
 func uacDone() bool                     { return false }
 func uacLog() string                    { return "" }
-
-const uacScript = ""

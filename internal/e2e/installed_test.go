@@ -258,19 +258,24 @@ func TestInstalledHost(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		watch("jpeg", "installed-gamepad", 30*time.Second, func(send func(any)) { go testGamepad(t, send) })
 		if setUpUAC(t) {
-			// As one would by hand: Win+R, a command, Enter, Alt+Y.
-			watch("jpeg", "uac-run", 5*time.Second, func(send func(any)) {
-				pressKeys(send, 125, 19)
-				time.Sleep(2 * time.Second)
-				typeText(send, "powershell -ExecutionPolicy Bypass -File "+uacScript)
-				time.Sleep(500 * time.Millisecond)
-				pressKeys(send, 28)
+			// As one would by hand: click, then type a password.
+			watch("jpeg", "uac-click", 5*time.Second, func(send func(any)) {
+				send([]byte{5, stream.InputMouseAbs, 0x30, 0, 0x40, 0})
+				time.Sleep(200 * time.Millisecond)
+				for _, down := range []byte{1, 0} {
+					send([]byte{3, stream.InputMouseBtn, 0, down})
+					time.Sleep(50 * time.Millisecond)
+				}
 			})
 			if !within(60*time.Second, secureDesktop) {
 				t.Errorf("no administrator prompt on the secure desktop: %s", uacLog())
 			}
-			watch("jpeg", "uac-prompt", 5*time.Second, nil)
-			watch("jpeg", "uac-approved", 6*time.Second, func(send func(any)) { pressKeys(send, 56, 21) })
+			watch("jpeg", "uac-prompt", 8*time.Second, nil)
+			watch("jpeg", "uac-approved", 6*time.Second, func(send func(any)) {
+				typeText(send, os.Getenv("REMOTE_TEST_PASSWORD"))
+				time.Sleep(300 * time.Millisecond)
+				pressKeys(send, 28)
+			})
 			if !within(10*time.Second, func() bool { return uacDone() }) {
 				t.Errorf("the administrator prompt was not approved: %s", uacLog())
 			}
@@ -307,8 +312,9 @@ func TestInstalledHost(t *testing.T) {
 		pressKeys(send, 28)
 	}
 	watch("jpeg", "unlocked", 10*time.Second, enter)
-	if runtime.GOOS == "darwin" {
-		// Not the user's password: see the picture for what was typed.
+	if os.Getenv("REMOTE_TEST_PASSWORD_WRONG") != "" {
+		// See the picture for what was typed.
+		t.Log("the user's password is not known here: unlocking NOT tested")
 		if !secureDesktop() {
 			t.Error("a wrong password unlocked the screen")
 		}

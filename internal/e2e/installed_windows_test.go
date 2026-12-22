@@ -111,23 +111,42 @@ func testGamepad(t *testing.T, send func(any)) {
 
 const uacFile = `C:\Users\Public\remote-uac.txt`
 
-// uacScript asks for administrator rights.
-const uacScript = `C:\Users\Public\remote-uac.ps1`
-
-// setUpUAC makes administrator prompts work as on a normal PC (runners
-// approve them by themselves).
+// setUpUAC opens a window with one button, which needs administrator rights,
+// as a user without them: the runner's own user has them without being asked.
 func setUpUAC(t *testing.T) bool {
 	const key = `HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`
 	if v := powershell(t, "(Get-ItemProperty '"+key+"').EnableLUA"); v != "1" {
 		t.Logf("UAC is off on this machine (EnableLUA=%s): NOT tested", v)
 		return false
 	}
-	powershell(t, "Set-ItemProperty '"+key+"' ConsentPromptBehaviorAdmin 5; Set-ItemProperty '"+key+"' PromptOnSecureDesktop 1")
+	powershell(t, "Set-ItemProperty '"+key+"' ConsentPromptBehaviorUser 1; Set-ItemProperty '"+key+"' PromptOnSecureDesktop 1")
+	powershell(t, "net user remoteuac $env:REMOTE_TEST_PASSWORD /add")
 	os.Remove(uacFile)
 	os.Remove(uacFile + ".log")
-	if err := os.WriteFile(uacScript, []byte(`whoami /groups | Select-String 'S-1-16' *> `+uacFile+`.log
-Start-Process cmd.exe -Verb RunAs -ArgumentList '/c whoami /groups > `+uacFile+`' *>> `+uacFile+`.log`), 0o644); err != nil {
+	const script = `C:\Users\Public\remote-uac.ps1`
+	if err := os.WriteFile(script, []byte(`$log = '`+uacFile+`.log'
+trap { "$_" | Out-File $log -Append -Encoding ascii }
+Add-Type -AssemblyName System.Windows.Forms
+$f = New-Object Windows.Forms.Form -Property @{ Text = 'remote uac'; TopMost = $true; StartPosition = 'Manual'; Left = 0; Top = 0; Width = 400; Height = 400 }
+$b = New-Object Windows.Forms.Button -Property @{ Text = 'Needs an administrator'; Dock = 'Fill' }
+$b.Add_Click({
+  'clicked' | Out-File $log -Append -Encoding ascii
+  $i = New-Object Diagnostics.ProcessStartInfo 'cmd.exe', '/c whoami /groups > `+uacFile+`'
+  $i.Verb = 'runas'; $i.UseShellExecute = $true; $i.ErrorDialog = $true; $i.ErrorDialogParentHandle = $f.Handle
+  [Diagnostics.Process]::Start($i)
+})
+$f.Controls.Add($b)
+$f.Add_Shown({ 'ready' | Out-File $log -Append -Encoding ascii })
+[void]$f.ShowDialog()
+`), 0o644); err != nil {
 		t.Error(err)
+	}
+	powershell(t, `$ErrorActionPreference='Stop'
+$c = New-Object PSCredential('remoteuac', (ConvertTo-SecureString $env:REMOTE_TEST_PASSWORD -AsPlainText -Force))
+Start-Process powershell.exe -Credential $c -WindowStyle Minimized -WorkingDirectory C:\Users\Public -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File `+script+`'`)
+	// The first program of a new user takes a while to start.
+	if !within(90*time.Second, func() bool { return strings.Contains(uacLog(), "ready") }) {
+		t.Errorf("the window that needs an administrator does not open: %s", uacLog())
 	}
 	return true
 }
