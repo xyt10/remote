@@ -51,5 +51,6 @@ func pinWindowVisible() bool {
 	title, _ := windows.UTF16PtrFromString(pinTitle)
 	h, _, _ := pinUser32.NewProc("FindWindowW").Call(0, uintptr(unsafe.Pointer(title)))
 	v, _, _ := procIsVisible.Call(h)
-	return h != 0 && v != 0
+	m, _, _ := procIsIconic.Call(h)
+	return h != 0 && v != 0 && m == 0
 }

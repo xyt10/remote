@@ -21,6 +21,7 @@ var (
 	procPostMessage   = pinUser32.NewProc("PostMessageW")
 	procGetClassName  = pinUser32.NewProc("GetClassNameW")
 	procIsVisible     = pinUser32.NewProc("IsWindowVisible")
+	procIsIconic      = pinUser32.NewProc("IsIconic")
 	procShowWindow    = pinUser32.NewProc("ShowWindow")
 
 	// Callbacks cannot be freed, so there is one of each; they serve the
@@ -33,12 +34,16 @@ var (
 			if windows.UTF16ToString(class[:]) != "#32770" { // a dialog
 				return 1
 			}
-			const wmClose, showNoActivate = 0x10, 8
+			const wmClose, showNoActivate = 0x10, 4
 			if ctx := pinCtx.Load(); ctx != nil && (*ctx).Err() != nil {
 				procPostMessage.Call(hwnd, wmClose, 0, 0)
-			} else if visible, _, _ := procIsVisible.Call(hwnd); visible == 0 {
-				// The first window of a program that was started hidden,
-				// like the service's, is hidden as well.
+				return 1
+			}
+			// The first window of a program that was started hidden or
+			// minimized, like the service's, is so as well.
+			visible, _, _ := procIsVisible.Call(hwnd)
+			iconic, _, _ := procIsIconic.Call(hwnd)
+			if visible == 0 || iconic != 0 {
 				procShowWindow.Call(hwnd, showNoActivate)
 			}
 			return 1
