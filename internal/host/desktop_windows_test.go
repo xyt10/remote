@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -69,13 +68,4 @@ func pinWindowVisible(t *testing.T) bool {
 	t.Logf("window in front: %#x", front)
 	t.Logf("window %#x visible %d iconic %d at %v, extended style %#x, on top there: %#x", h, visible, iconic, r, uint32(style), top)
 	return h != 0 && visible != 0 && iconic == 0 && top == h
-}
-
-func TestDesktopTextPause(t *testing.T) {
-	needDesktop(t)
-	for _, p := range []time.Duration{0, 2, 5, 10, 20, 40} {
-		textPause = p * time.Millisecond
-		t.Run(textPause.String(), TestDesktopTyping)
-	}
-	textPause = 10 * time.Millisecond
 }

@@ -274,8 +274,9 @@ func (w *windowsInjector) inject(e *stream.InputEvent) {
 }
 
 // textPause follows each character of a text: the Notepad of Windows 11
-// repeats the last one instead of the others if they come too quickly.
-var textPause = 10 * time.Millisecond
+// repeats the last one instead of the others if they come too quickly (10 ms
+// were too few on a slow machine, 20 enough).
+const textPause = 25 * time.Millisecond
 
 // padSetup is how long Windows may take to set up a new gamepad.
 const padSetup = 20 * time.Second

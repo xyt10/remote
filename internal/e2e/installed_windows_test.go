@@ -114,8 +114,8 @@ func testGamepad(t *testing.T, send func(any)) {
 
 const uacFile = `C:\Users\Public\remote-uac.txt`
 
-// setUpUAC opens a window with one button, which needs administrator rights,
-// as a user without them: the runner's own user has them without being asked.
+// setUpUAC makes a user without administrator rights: the runner's own has
+// them without being asked.
 func setUpUAC(t *testing.T) bool {
 	const key = `HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`
 	if v := powershell(t, "(Get-ItemProperty '"+key+"').EnableLUA"); v != "1" {
@@ -124,6 +124,12 @@ func setUpUAC(t *testing.T) bool {
 	}
 	powershell(t, "Set-ItemProperty '"+key+"' ConsentPromptBehaviorUser 1; Set-ItemProperty '"+key+"' PromptOnSecureDesktop 1")
 	powershell(t, "net user remoteuac $env:REMOTE_TEST_PASSWORD /add")
+	return true
+}
+
+// openUAC opens a window of that user with one button, which needs an
+// administrator.
+func openUAC(t *testing.T) {
 	os.Remove(uacFile)
 	os.Remove(uacFile + ".log")
 	const script = `C:\Users\Public\remote-uac.ps1`
@@ -139,19 +145,18 @@ $b.Add_Click({
   [Diagnostics.Process]::Start($i)
 })
 $f.Controls.Add($b)
-$f.Add_Shown({ 'ready' | Out-File $log -Append -Encoding ascii })
+$f.Add_Shown({ $f.WindowState = 'Normal'; $f.Activate(); 'ready' | Out-File $log -Append -Encoding ascii })
 [void]$f.ShowDialog()
 `), 0o644); err != nil {
 		t.Error(err)
 	}
 	powershell(t, `$ErrorActionPreference='Stop'
 $c = New-Object PSCredential('remoteuac', (ConvertTo-SecureString $env:REMOTE_TEST_PASSWORD -AsPlainText -Force))
-Start-Process powershell.exe -Credential $c -WindowStyle Minimized -WorkingDirectory C:\Users\Public -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File `+script+`'`)
+Start-Process powershell.exe -Credential $c -WorkingDirectory C:\Users\Public -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File `+script+`'`)
 	// The first program of a new user takes a while to start.
 	if !within(90*time.Second, func() bool { return strings.Contains(uacLog(), "ready") }) {
 		t.Errorf("the window that needs an administrator does not open: %s", uacLog())
 	}
-	return true
 }
 
 // uacLog is what that program had to say.

@@ -258,6 +258,8 @@ func TestInstalledHost(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		watch("jpeg", "installed-gamepad", 30*time.Second, func(send func(any)) { go testGamepad(t, send) })
 		if setUpUAC(t) {
+			watch("jpeg", "uac-minimize", 3*time.Second, func(send func(any)) { pressKeys(send, 125, 50) }) // Win+M
+			openUAC(t)
 			// As one would by hand: click, then type a password.
 			watch("jpeg", "uac-click", 5*time.Second, func(send func(any)) {
 				send([]byte{5, stream.InputMouseAbs, 0x30, 0, 0x40, 0})
