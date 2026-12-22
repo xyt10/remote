@@ -203,6 +203,10 @@ type sckAudio struct {
 	mu   sync.Mutex
 	err  error
 	done chan struct{} // closed with err set
+	logf func(string, ...any)
+
+	buffers, bad int     // only touched on the capture queue
+	peak         float32 // likewise
 }
 
 func (s *sckAudio) stopped(err error) {
@@ -216,6 +220,7 @@ func (s *sckAudio) stopped(err error) {
 
 // samples runs on the capture queue for every audio buffer.
 func (s *sckAudio) samples(sbuf uintptr) {
+	s.buffers++
 	n := int(cmGetNumSamples(sbuf))
 	desc := cmGetFormat(sbuf)
 	if n <= 0 || desc == 0 {
@@ -230,6 +235,9 @@ func (s *sckAudio) samples(sbuf uintptr) {
 	var list audioBufferList
 	var block uintptr
 	if r := cmGetBufferList(sbuf, nil, &list, unsafe.Sizeof(list), 0, 0, 0, &block); r != 0 {
+		if s.bad++; s.bad == 1 {
+			s.logf("host: system audio: cannot read a buffer (error %d)", r)
+		}
 		return
 	}
 	defer cfRelease(block)
@@ -246,6 +254,13 @@ func (s *sckAudio) samples(sbuf uintptr) {
 	}
 	l, ls := channel(0)
 	r, rs := channel(1)
+	if s.buffers == 1 {
+		s.logf("host: system audio: %.0f Hz, %d channels, flags %#x, %d samples in %d buffers of %d bytes",
+			f.Rate, f.Channels, f.Flags, n, list.N, list.Buffers[0].Size)
+	}
+	for _, x := range l {
+		s.peak = max(s.peak, x)
+	}
 	out := make([]byte, 0, n*8)
 	for i := 0; i < n && i*ls < len(l) && i*rs < len(r); i++ {
 		out = binary.LittleEndian.AppendUint32(out, math.Float32bits(l[i*ls]))
@@ -335,7 +350,7 @@ func startSCKAudio(ctx context.Context, logf func(string, ...any)) (io.ReadClose
 	cfg.Send(sel("setHeight:"), uint64(2))
 	cfg.Send(sel("setMinimumFrameInterval:"), cmTime{Value: 1, Timescale: 1, Flags: 1})
 
-	s := &sckAudio{pcm: make(chan []byte, 64), done: make(chan struct{})}
+	s := &sckAudio{logf: logf, pcm: make(chan []byte, 64), done: make(chan struct{})}
 	out := objc.ID(sckOutputClass).Send(sel("new"))
 	sckMu.Lock()
 	sckStreams[out] = s
@@ -374,6 +389,7 @@ func startSCKAudio(ctx context.Context, logf func(string, ...any)) (io.ReadClose
 		awaitBlock(context.Background(), "stop", stopErr)
 		stopped.Release()
 		cleanup()
+		logf("host: system audio ended: %d buffers, %d unreadable, peak %.3f", s.buffers, s.bad, s.peak)
 	}()
 	return pr, []string{"-f", "f32le", "-ar", fmt.Sprint(rate), "-ac", "2", "-i", "pipe:0"}, nil
 }

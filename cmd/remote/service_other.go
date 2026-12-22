@@ -18,3 +18,5 @@ func runInstallService([]string) error       { return errors.New("not Windows") 
 func runUninstallService() error             { return errors.New("not Windows") }
 func runService() error                      { return errors.New("not Windows") }
 func runServiceWorker(context.Context) error { return errors.New("not Windows") }
+
+func userProgram(exe string) (string, error) { return exe, nil }

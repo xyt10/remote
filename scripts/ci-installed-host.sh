@@ -5,23 +5,50 @@ set -uo pipefail
 export REMOTE_CONTROL=http://127.0.0.1:7470 REMOTE_AUTHKEY=ci-key REMOTE_INSTALLED_HOST=1
 exe=./remote-bin
 [ "$RUNNER_OS" = Windows ] && exe=./remote-bin.exe
-CGO_ENABLED=0 go build -o "$exe" ./cmd/remote || exit 1
+# The release build: ffmpeg and the drivers come out of the program.
+scripts/deps.sh "$(go env GOOS)" "$(go env GOARCH)" internal/bundle/assets || exit 1
+CGO_ENABLED=0 go build -tags bundle -o "$exe" ./cmd/remote || exit 1
 "$exe" coord -listen 127.0.0.1:7470 -authkey "$REMOTE_AUTHKEY" -state "$RUNNER_TEMP/coord" &
 sleep 2
 echo "== install"
 "$exe" install host -encoder libx264
 echo "exit code $?"
 sleep 5
+if [ "$RUNNER_OS" = macOS ]; then
+  # A fresh install has no permissions. The host must have asked for them,
+  # and start afresh when they are switched on; do what the user would do in
+  # System Settings (this machine is thrown away after the run).
+  log=~/Library/Logs/remote-host.log
+  codesign -dv ~/Applications/Remote.app 2>&1
+  grep -q '没有「屏幕录制」权限' "$log" || { echo "the host did not ask for permission"; failed=1; }
+  screencapture -x "$REMOTE_DESKTOP_OUT/permission-prompt.png" && sips -s format jpeg "$REMOTE_DESKTOP_OUT/permission-prompt.png" --out "$REMOTE_DESKTOP_OUT/permission-prompt.jpg" >/dev/null
+  db="/Library/Application Support/com.apple.TCC/TCC.db"
+  sudo sqlite3 "$db" "select service, client, client_type, auth_value from access where client like '%remote%'"
+  for s in kTCCServiceScreenCapture kTCCServiceAccessibility; do
+    sudo sqlite3 "$db" "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags) values ('$s', 'io.github.xyt10.remote', 0, 2, 4, 1, 0, 'UNUSED', 0)"
+  done
+  sudo killall tccd
+  for _ in $(seq 20); do grep -q 重新启动以生效 "$log" && break; sleep 1; done
+  sleep 5
+fi
 go test -count=1 -v -timeout 8m -run TestInstalledHost ./internal/e2e
 result=$?
+# Small copies of the pictures, readable straight from the job log.
+echo "== pictures"
+for f in "${REMOTE_DESKTOP_OUT:-none}"/*.jpg; do
+  [ -f "$f" ] || continue
+  echo "PICTURE $(basename "$f") $(ffmpeg -loglevel error -i "$f" -vf scale=560:-2 -q:v 9 -f mjpeg - </dev/null | base64 | tr -d '\r\n')"
+done
 echo "== logs"
 if [ "$RUNNER_OS" = Windows ]; then
   sc.exe query RemoteHost
   for f in service.log remote.log remote.log.crash; do echo "-- $f"; cat "/c/Program Files/Remote/host/$f"; done
 else
+  launchctl list | grep com.remote
   cat ~/Library/Logs/remote-host.log
 fi
 echo "== uninstall"
 "$exe" uninstall host || result=1
 kill %1
+[ -n "${failed:-}" ] && result=1
 exit $result

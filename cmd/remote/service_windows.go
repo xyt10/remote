@@ -377,6 +377,21 @@ func installExe(src, dst string) error {
 	return nil
 }
 
+// userProgram copies the program to where programs of a single user live,
+// so autostart does not depend on the downloads folder.
+func userProgram(exe string) (string, error) {
+	dir, err := windows.KnownFolderPath(windows.FOLDERID_UserProgramFiles, windows.KF_FLAG_CREATE)
+	if err != nil {
+		return "", err
+	}
+	dir = filepath.Join(dir, "Remote")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	dst := filepath.Join(dir, "remote.exe")
+	return dst, installExe(exe, dst)
+}
+
 // adminsOnly gives a directory to administrators and LocalSystem alone: it
 // holds the device key and decides what the service does.
 func adminsOnly(dir string) error {

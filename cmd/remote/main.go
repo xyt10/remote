@@ -38,7 +38,8 @@ var version = "dev"
 
 const usage = `remote %s — 自托管远程桌面（组网 + 串流 + 客户端）
 
-用法:
+用法（双击程序，或者用 remote start，可以在网页里完成设置）:
+  remote start            打开设置网页：加入网络、安装主机、打开客户端
   remote coord  [flags]   运行协调服务器（放在一台有公网 IP 的机器上，类似 Tailscale 控制面 + DERP 中继）
   remote host   [flags]   在被控电脑上运行：抓屏、编码、串流、注入键鼠（类似 Sunshine）
   remote client [flags]   在你手边的电脑上运行：浏览器里看画面、操作（类似 Moonlight）
@@ -55,6 +56,9 @@ const usage = `remote %s — 自托管远程桌面（组网 + 串流 + 客户端
 func main() {
 	os.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true")
 	log.SetFlags(log.Ltime)
+	if len(os.Args) < 2 && startedByClick() {
+		os.Args = append(os.Args, "start")
+	}
 	if len(os.Args) < 2 {
 		fmt.Fprintf(os.Stderr, usage, version)
 		os.Exit(2)
@@ -63,6 +67,8 @@ func main() {
 	defer stop()
 	var err error
 	switch os.Args[1] {
+	case "start":
+		err = runStart(ctx, os.Args[2:])
 	case "coord":
 		err = runCoord(ctx, os.Args[2:])
 	case "host":
@@ -84,6 +90,8 @@ func main() {
 		err = runUninstallService()
 	case "service":
 		err = runService()
+	case "check-permissions": // macOS, see permissions_darwin.go
+		os.Exit(checkPermissions())
 	case "service-worker":
 		err = runServiceWorker(ctx)
 	case "setup":
@@ -121,8 +129,9 @@ type nodeFlags struct {
 
 func (n *nodeFlags) register(fs *flag.FlagSet, role string, port int) {
 	hn, _ := os.Hostname()
-	fs.StringVar(&n.control, "control", os.Getenv("REMOTE_CONTROL"), "协调服务器地址，如 http://1.2.3.4:7470（或 $REMOTE_CONTROL）")
-	fs.StringVar(&n.authKey, "authkey", os.Getenv("REMOTE_AUTHKEY"), "加入网络用的密钥（或 $REMOTE_AUTHKEY）")
+	control, authKey := joinDefaults()
+	fs.StringVar(&n.control, "control", control, "协调服务器地址，如 http://1.2.3.4:7470，或协调服务器显示的加入码（或 $REMOTE_CONTROL）")
+	fs.StringVar(&n.authKey, "authkey", authKey, "加入网络用的密钥，加入码里已经有（或 $REMOTE_AUTHKEY）")
 	fs.StringVar(&n.name, "name", hn, "本设备在网络里的名字")
 	fs.StringVar(&n.state, "state", defaultStateDir(role), "状态目录（设备密钥、配对记录）")
 	fs.IntVar(&n.port, "port", port, "本地 UDP 端口（0 = 随机）")
@@ -131,11 +140,9 @@ func (n *nodeFlags) register(fs *flag.FlagSet, role string, port int) {
 }
 
 func (n *nodeFlags) start(ctx context.Context, isHost bool) (*mesh.Node, error) {
+	n.control, n.authKey = normalizeControl(n.control, n.authKey)
 	if n.control == "" || n.authKey == "" {
 		return nil, errors.New("需要 -control 和 -authkey（协调服务器启动时会打印）")
-	}
-	if !strings.Contains(n.control, "://") {
-		n.control = "http://" + n.control
 	}
 	return mesh.Start(ctx, mesh.Config{
 		ControlURL: n.control, AuthKey: n.authKey, Name: n.name, StateDir: n.state,
@@ -175,9 +182,24 @@ func runCoord(ctx context.Context, args []string) error {
 	if *cert != "" {
 		scheme = "https"
 	}
-	log.Printf("coord: auth key: %s", *authKey)
-	log.Printf("coord: 让设备加入： remote host -control %s://<本机公网IP>%s -authkey %s", scheme, portOf(*listen), *authKey)
+	log.Printf("coord: 加入码（在每台设备上双击 remote，填进去；它等于进入网络的钥匙，别公开）：")
+	log.Printf("coord:     %s://<这台机器的 IP 或域名>%s#%s", scheme, portOf(*listen), *authKey)
+	for _, ip := range lanAddrs() {
+		log.Printf("coord:     局域网内： %s://%s%s#%s", scheme, ip, portOf(*listen), *authKey)
+	}
+	log.Printf("coord: 或者用命令行： remote host -control %s://<IP>%s -authkey %s", scheme, portOf(*listen), *authKey)
 	return srv.ListenAndServe(ctx, *listen, *cert, *keyFile)
+}
+
+// lanAddrs lists this machine's private IPv4 addresses.
+func lanAddrs() (out []string) {
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsPrivate() {
+			out = append(out, n.IP.String())
+		}
+	}
+	return out
 }
 
 func portOf(listen string) string {
@@ -253,6 +275,7 @@ func runHost(ctx context.Context, args []string) error {
 		return fmt.Errorf("-awake 只能是 stream、always 或 off，不能是 %q", o.awake)
 	}
 
+	askPermissions(ctx, !o.noInput)
 	node, err := nf.start(ctx, true)
 	if err != nil {
 		return err
@@ -329,15 +352,14 @@ func runClient(ctx context.Context, args []string) error {
 // peer.
 func runPeers(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("peers", flag.ExitOnError)
-	control := fs.String("control", os.Getenv("REMOTE_CONTROL"), "协调服务器地址（或 $REMOTE_CONTROL）")
-	authKey := fs.String("authkey", os.Getenv("REMOTE_AUTHKEY"), "加入网络用的密钥（或 $REMOTE_AUTHKEY）")
+	defControl, defKey := joinDefaults()
+	control := fs.String("control", defControl, "协调服务器地址或加入码（或 $REMOTE_CONTROL）")
+	authKey := fs.String("authkey", defKey, "加入网络用的密钥（或 $REMOTE_AUTHKEY）")
 	ui := fs.String("ui", "127.0.0.1:47989", "本机客户端的网页地址（在运行时显示连接路径）")
 	fs.Parse(args)
+	*control, *authKey = normalizeControl(*control, *authKey)
 	if *control == "" || *authKey == "" {
 		return errors.New("需要 -control 和 -authkey（协调服务器启动时会打印）")
-	}
-	if !strings.Contains(*control, "://") {
-		*control = "http://" + *control
 	}
 	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

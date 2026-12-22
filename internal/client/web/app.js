@@ -99,7 +99,7 @@ class Session {
     $('#home').hidden = true;
     $('#stream').hidden = false;
     $('#streamName').textContent = host;
-    this.setStatus('正在连接 ' + host + '…');
+    this.setStatus(reconnect.until ? '连接断开，正在重新连接…' : '正在连接 ' + host + '…');
     this.updateMouseBtn();
     clearInterval(peersTimer);
 
@@ -138,6 +138,7 @@ class Session {
       case 'paired': pinDialog.close(); this.setStatus('配对成功，正在启动串流…'); break;
       case 'started': this.setStatus('等待画面…'); break;
       case 'stats': this.stats.net = m; break;
+      case 'notice': this.setNotice(m.notice); break;
       case 'error': this.lastError = m.error; this.setStatus('错误：' + m.error); break;
     }
   }
@@ -155,6 +156,20 @@ class Session {
     }
   }
 
+  // The host can say why the picture stands still.
+  setNotice(code) {
+    if (code === 'input_permission') {
+      toast('主机还没有「辅助功能」权限，键盘和鼠标不起作用。请在那台 Mac 的 系统设置 → 隐私与安全性 → 辅助功能 里打开 Remote。', 12000);
+      return;
+    }
+    const text = {
+      secure_desktop: '主机正显示锁屏、登录界面或管理员确认框，现在的运行方式看不到它。\n在主机上处理完会自动恢复；想远程也能操作，请在主机上用 remote install host 装成系统服务。',
+      screen_permission: '主机还没有「屏幕录制」权限，看不到画面。\n请在那台 Mac 的 系统设置 → 隐私与安全性 → 屏幕录制（录屏与系统录音）里打开 Remote，打开后会自动恢复。',
+    }[code] || '';
+    $('#notice').textContent = text;
+    $('#notice').hidden = !text;
+  }
+
   requestKeyframe() { this.send({ type: 'idr' }); }
 
   onHello(m) {
@@ -164,7 +179,7 @@ class Session {
       new Option(`显示器 ${i + 1}：${d.w}×${d.h}${d.primary ? '（主）' : ''}`, i + 1)));
     sel.value = m.display > 0 && m.display <= ds.length ? m.display : 0;
     sel.onchange = () => this.switchDisplay(+sel.value);
-    buildKeysMenu(this, peerOS[this.host], this.features.has('lock'), this.features.has('text'));
+    buildKeysMenu(this, peerOS[this.host], this.features);
     $('#btnClip').hidden = !this.features.has('clipboard');
     $('#btnFiles').hidden = !this.features.has('files');
     if (this.features.has('clipboard')) this.startClipboard();
@@ -227,6 +242,7 @@ class Session {
     }
     this.ctx2d.drawImage(src, 0, 0, w, h);
     this.stats.decoded++;
+    if (!this.streamed) { this.streamed = true; reconnect.done(); }
     const t = this.pending.get(pts);
     if (t !== undefined) {
       this.stats.decodeMs = this.stats.decodeMs * 0.9 + (performance.now() - t) * 0.1;
@@ -384,7 +400,7 @@ class Session {
     this.padTimer = setInterval(() => this.pollPads(), 8);
 
     // Toolbar.
-    $('#btnQuit').onclick = () => this.stop();
+    $('#btnQuit').onclick = () => { reconnect.cancel(); this.stop(); };
     $('#btnStats').onclick = () => this.toggleStats();
     $('#btnFull').onclick = () => this.toggleFullscreen();
     $('#btnMouse').onclick = () => this.toggleMouse();
@@ -459,7 +475,7 @@ class Session {
     if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(() => {});
   }
 
-  stop() { this.send({ type: 'stop' }); this.ws.close(); }
+  stop() { this.quit = true; this.send({ type: 'stop' }); this.ws.close(); }
 
   end(reason) {
     if (this.ended) return;
@@ -474,16 +490,53 @@ class Session {
     pinDialog.close();
     fileBrowser.close();
     toggleKeysMenu(false);
+    this.setNotice('');
+    sess = null;
+    if (reconnect.after(this, reason)) return;
     if (document.pointerLockElement) document.exitPointerLock();
     if (document.fullscreenElement) document.exitFullscreen();
     $('#stream').hidden = true;
     $('#home').hidden = false;
-    sess = null;
     refreshPeers();
+    clearInterval(peersTimer);
     peersTimer = setInterval(refreshPeers, 3000);
     if (reason && reason !== '连接已关闭') setTimeout(() => alert('串流结束：' + reason), 10);
   }
 }
+
+// ---------- reconnecting ----------
+// A stream that breaks off (the network changed, the host restarted or
+// another user took over its screen) is picked up again by itself for two
+// minutes. The last picture stays up meanwhile.
+const reconnect = {
+  until: 0, timer: 0,
+  // after decides what happens when a session has ended; true: another one
+  // is on its way.
+  after(s, reason) {
+    if (s.quit) { this.done(); return false; }
+    const lost = reason === 'connection to host lost' || reason === '连接已关闭';
+    if (s.streamed && lost) this.until = Date.now() + 120000;
+    if (!reason || !this.until || Date.now() > this.until || !(lost || /^(cannot reach host|unknown host|bad hello)/.test(reason))) {
+      this.done();
+      return false;
+    }
+    s.setStatus('连接断开，正在重新连接…');
+    this.timer = setTimeout(() => { this.timer = 0; startSession(s.host); }, s.streamed ? 500 : 2000);
+    return true;
+  },
+  done() { this.until = 0; clearTimeout(this.timer); this.timer = 0; },
+  // cancel gives up waiting for the next attempt.
+  cancel() {
+    if (!this.timer) return;
+    this.done();
+    if (document.fullscreenElement) document.exitFullscreen();
+    $('#stream').hidden = true;
+    $('#home').hidden = false;
+    refreshPeers();
+    clearInterval(peersTimer);
+    peersTimer = setInterval(refreshPeers, 3000);
+  },
+};
 
 // ---------- video ----------
 class H264Player {
@@ -608,30 +661,36 @@ const SHORTCUTS = {
     ['终端', 'Ctrl+Alt+T', [K.CTRL, K.ALT, K.T]], ['截图', 'PrtSc', [K.PRINT]],
   ],
 };
-function buildKeysMenu(s, os, canLock, canType) {
+function buildKeysMenu(s, os, features) {
   const items = (SHORTCUTS[os] || SHORTCUTS.windows).map(([label, keys, codes]) => {
     const b = document.createElement('button');
     b.innerHTML = `<span>${esc(label)}</span><kbd>${esc(keys)}</kbd>`;
     b.onclick = () => { s.combo(codes); toggleKeysMenu(false); s.canvas.focus(); };
     return b;
   });
-  if (canLock) {
+  if (features.has('sas')) {
+    const b = document.createElement('button');
+    b.innerHTML = '<span>安全界面（登录、改密码）</span><kbd>Ctrl+Alt+Del</kbd>';
+    b.onclick = () => { s.send({ type: 'action', action: 'sas' }); toggleKeysMenu(false); s.canvas.focus(); };
+    items.unshift(b);
+  }
+  if (features.has('lock')) {
     const b = document.createElement('button');
     b.innerHTML = '<span>锁定主机屏幕</span><kbd>🔒</kbd>';
     b.onclick = () => {
       toggleKeysMenu(false);
-      // Unlocking needs the login screen, which a host running as a normal
+      // Unlocking needs the lock screen, which a host running as a normal
       // user cannot see or control on Windows.
       const warn = os === 'windows'
-        ? '锁定后无法远程解锁：Windows 的登录界面只有以系统服务运行的程序才能看到和操作。确定锁定吗？'
+        ? '锁定后无法远程解锁：主机现在是以普通方式运行的，看不到 Windows 的锁屏（装成系统服务就可以）。确定锁定吗？'
         : '锁定后可能无法远程解锁（取决于主机系统能否在锁屏时抓屏和输入）。确定锁定吗？';
-      if (!confirm(warn)) { s.canvas.focus(); return; }
+      if (!features.has('secure') && !confirm(warn)) { s.canvas.focus(); return; }
       s.send({ type: 'action', action: 'lock' });
       toast('已请求锁定主机屏幕');
     };
     items.push(b);
   }
-  if (canType) items.push(typeTextButton(s));
+  if (features.has('text')) items.push(typeTextButton(s));
   $('#keysMenu').replaceChildren(...items);
   $('#btnKeys').hidden = false;
 }

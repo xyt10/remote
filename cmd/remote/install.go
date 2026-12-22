@@ -36,8 +36,8 @@ func checkRole(args []string) (string, []string, error) {
 	return args[0], args[1:], nil
 }
 
-// completeArgs adds settings that came from the environment, which the
-// autostarted process will not have.
+// completeArgs adds settings that came from the environment or from the start
+// page, which the autostarted process may not see.
 func completeArgs(role string, args []string) []string {
 	has := func(name string) bool {
 		for _, a := range args {
@@ -48,11 +48,13 @@ func completeArgs(role string, args []string) []string {
 		return false
 	}
 	out := append([]string(nil), args...)
-	if !has("control") && os.Getenv("REMOTE_CONTROL") != "" {
-		out = append(out, "-control", os.Getenv("REMOTE_CONTROL"))
+	control, authKey := joinDefaults()
+	if !has("control") && control != "" {
+		out = append(out, "-control", control)
 	}
-	if !has("authkey") && os.Getenv("REMOTE_AUTHKEY") != "" {
-		out = append(out, "-authkey", os.Getenv("REMOTE_AUTHKEY"))
+	// A join code brings its own key.
+	if !has("authkey") && authKey != "" && !slices.ContainsFunc(out, func(a string) bool { return strings.Contains(a, "#") }) {
+		out = append(out, "-authkey", authKey)
 	}
 	if role == "client" && !has("open") {
 		out = append(out, "-open=false")
@@ -121,6 +123,7 @@ func runUninstall(args []string) error {
 		plist := launchAgentPath(role)
 		run("launchctl", "unload", "-w", plist)
 		os.Remove(plist)
+		removeApp()
 	case "windows":
 		if role == "host" && serviceExists() {
 			if err := uninstallHostService(); err != nil {
@@ -141,7 +144,7 @@ func validateFlags(role string, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("参数有误: %w", err)
 	}
-	c, a := fs.Lookup("control").Value.String(), fs.Lookup("authkey").Value.String()
+	c, a := normalizeControl(fs.Lookup("control").Value.String(), fs.Lookup("authkey").Value.String())
 	if c == "" || a == "" {
 		return errors.New("自启需要写明 -control 和 -authkey")
 	}
@@ -219,6 +222,10 @@ func xmlEscape(s string) string {
 }
 
 func installLaunchAgent(role, exe string, args []string) error {
+	exe, err := installApp(exe)
+	if err != nil {
+		return err
+	}
 	home, _ := os.UserHomeDir()
 	logPath := filepath.Join(home, "Library", "Logs", autostartName(role)+".log")
 	var b strings.Builder
@@ -240,6 +247,8 @@ func installLaunchAgent(role, exe string, args []string) error {
 	<true/>
 	<key>ProcessType</key>
 	<string>Interactive</string>
+	<key>AssociatedBundleIdentifiers</key>
+	<string>%s</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
@@ -251,7 +260,7 @@ func installLaunchAgent(role, exe string, args []string) error {
 	<string>%s</string>
 </dict>
 </plist>
-`, role, b.String(), xmlEscape(logPath), xmlEscape(logPath))
+`, role, b.String(), appID, xmlEscape(logPath), xmlEscape(logPath))
 	path := launchAgentPath(role)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -266,7 +275,8 @@ func installLaunchAgent(role, exe string, args []string) error {
 	fmt.Println("已设为登录后自动运行:", path)
 	fmt.Println("日志:", logPath)
 	if role == "host" {
-		fmt.Println("第一次运行时，请在 系统设置 > 隐私与安全性 里给它「屏幕录制」和「辅助功能」权限，然后 launchctl kickstart -k gui/$(id -u)/com.remote.host")
+		fmt.Println("现在 macOS 会请你在 系统设置 > 隐私与安全性 里给 Remote 打开「屏幕录制」和「辅助功能」，打开后自动生效。")
+		fmt.Println("第一次连接时，配对 PIN 会弹在这台 Mac 的屏幕上，也可以在 http://127.0.0.1:47990 看到。")
 	}
 	return nil
 }
@@ -344,6 +354,10 @@ func removeTask(role string) {
 }
 
 func installTask(role, exe string, args []string) error {
+	exe, err := userProgram(exe)
+	if err != nil {
+		return err
+	}
 	// The command line of a task is limited to 261 characters, so the
 	// arguments live in a file and the task runs `remote autostart <role>`.
 	path := autostartArgsPath(role)

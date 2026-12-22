@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -27,14 +28,21 @@ func setupPlatform() bool {
 		fmt.Println("  ✗ 手柄驱动安装包解压失败:", err)
 		return false
 	}
-	fmt.Println("  … 安装手柄驱动 ViGEmBus：请在弹出的管理员确认里点\"是\"，再按安装向导完成")
-	code, err := runElevated(p, "")
+	if elevated() {
+		fmt.Println("  … 安装手柄驱动 ViGEmBus")
+	} else {
+		fmt.Println("  … 安装手柄驱动 ViGEmBus：请在弹出的管理员确认里点\"是\"")
+	}
+	code, err := runElevated(p, "/exenoui /qn /norestart")
 	if err != nil {
 		fmt.Println("  ✗ 没能运行安装程序:", err)
 		return false
 	}
+	for i := 0; i < 20 && !host.GamepadDriverInstalled(); i++ {
+		time.Sleep(500 * time.Millisecond) // Windows is still starting the device
+	}
 	if !host.GamepadDriverInstalled() {
-		fmt.Printf("  ✗ 手柄驱动没有装上（安装程序退出码 %d）；不用手柄可以忽略\n", code)
+		fmt.Printf("  ✗ 手柄驱动没有装上（安装程序退出码 %d）；不用手柄可以忽略，也可以自己运行 %s\n", code, p)
 		return false
 	}
 	fmt.Println("  ✓ 手柄驱动 ViGEmBus 已安装")

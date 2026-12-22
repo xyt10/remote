@@ -5,6 +5,7 @@ package host
 import (
 	"fmt"
 	"sync"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
 )
@@ -194,3 +195,7 @@ func postMediaKey(keyType int64, down bool) error {
 	cgEventPost(0, cg)
 	return nil
 }
+
+// ptrTo turns the address of a variable that holds an address from the
+// system into a pointer to a Go pointer.
+func ptrTo(p *uintptr) unsafe.Pointer { return unsafe.Pointer(p) }

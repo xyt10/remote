@@ -37,13 +37,27 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Install ffmpeg (macOS)
         if: runner.os == 'macOS'
-        run: brew install ffmpeg
+        # Homebrew has no ready-made ffmpeg for Intel Macs any more.
+        run: |
+          if [ "$(uname -m)" = arm64 ]; then
+            brew install ffmpeg
+          else
+            scripts/deps.sh darwin amd64 "$RUNNER_TEMP/assets"
+            gunzip -c "$RUNNER_TEMP/assets/ffmpeg.gz" > "$RUNNER_TEMP/ffmpeg"
+            sudo install -m 755 "$RUNNER_TEMP/ffmpeg" /usr/local/bin/ffmpeg
+          fi
       # Runners have no sound card; this driver gives them one to play to.
       - name: Install a virtual sound card (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install --cask blackhole-2ch
+          brew install switchaudio-osx
+          scripts/deps.sh darwin arm64 "$RUNNER_TEMP/assets"
+          gunzip -c "$RUNNER_TEMP/assets/BlackHole2ch.pkg.gz" > "$RUNNER_TEMP/BlackHole2ch.pkg"
+          sudo installer -pkg "$RUNNER_TEMP/BlackHole2ch.pkg" -target /
           sudo killall coreaudiod || true
+          sleep 5
+          SwitchAudioSource -t output -s "BlackHole 2ch"
+          SwitchAudioSource -a
       - name: Install ffmpeg (Windows)
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress

@@ -354,6 +354,8 @@ func TestDesktopAudio(t *testing.T) {
 			peak = max(peak, math.Abs(float64(math.Float32frombits(binary.LittleEndian.Uint32(buf[i:])))))
 		}
 	}
+	r.Close()
+	time.Sleep(time.Second) // the capture logs what it saw
 	secs := float64(bytes) / 48000 / 8
 	t.Logf("%.1f s of audio in 5 s, peak %.3f", secs, peak)
 	if secs < 4 || secs > 6.5 {

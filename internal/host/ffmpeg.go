@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xyt10/remote/internal/stream"
@@ -118,9 +119,12 @@ func captureArgs(cfg *FFmpegConfig, fps int) ([]string, error) {
 // monitors on another one are captured with GDI, and so is everything on
 // machines where Duplication fails (no Direct3D 11 device, as on many
 // virtual machines; laptops whose screen hangs off the other GPU).
+//
+// duplicationFailed is when it last failed: the next streams go straight to
+// GDI for a while.
 func windowsCapture(cfg *FFmpegConfig, fps string) []string {
 	d := cfg.disp
-	if !cfg.gdi && (d == nil || d.adapter == 0) && hasFilter(cfg.Path, "ddagrab") {
+	if !cfg.gdi && time.Now().Unix()-duplicationFailed.Load() > 600 && (d == nil || d.adapter == 0) && hasFilter(cfg.Path, "ddagrab") {
 		idx := 0
 		if d != nil {
 			idx = d.index
@@ -138,6 +142,8 @@ func windowsCapture(cfg *FFmpegConfig, fps string) []string {
 	}
 	return append(args, "-i", "desktop")
 }
+
+var duplicationFailed atomic.Int64 // unix time
 
 var filterCache sync.Map
 
@@ -372,6 +378,10 @@ func (v *ffmpegVideo) run() {
 		// their own; ffmpeg only sees the one it was started on.
 		go watchInputDesktop(v.ctx, v.follow)
 	}
+	if auto && !ScreenCaptureAllowed() && v.cfg.notice != nil {
+		v.cfg.notice(NoticeScreenPermission)
+		defer v.cfg.notice("")
+	}
 	failures := 0
 	for v.ctx.Err() == nil {
 		if auto && !waitForDesktop(v.ctx, v.cfg.notice) {
@@ -392,7 +402,17 @@ func (v *ffmpegVideo) run() {
 		if auto && desktop != inputDesktopName() {
 			continue // the desktop was switched away under ffmpeg
 		}
-		if time.Since(start) > 10*time.Second {
+		if auto && !worked && !ScreenCaptureAllowed() {
+			// The host starts afresh when the user grants it; until then
+			// the client has been told, and stays connected.
+			select {
+			case <-v.ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+			}
+			continue
+		}
+		if worked && time.Since(start) > 10*time.Second {
 			failures = 0
 		}
 		failures++
@@ -400,6 +420,7 @@ func (v *ffmpegVideo) run() {
 		if !worked && failures >= 2 && v.usesDuplication() {
 			v.cfg.Logf("host: Desktop Duplication does not work here, capturing with GDI instead")
 			v.cfg.gdi = true
+			duplicationFailed.Store(time.Now().Unix())
 			failures = 0
 			continue
 		}
@@ -424,6 +445,10 @@ func (v *ffmpegVideo) run() {
 }
 
 // runOnce runs one ffmpeg to its end and tells which desktop it was on.
+// firstFrameTimeout is how long ffmpeg may take to deliver a picture. Without
+// the macOS permission it waits forever, and drivers can hang.
+const firstFrameTimeout = 15 * time.Second
+
 func (v *ffmpegVideo) runOnce() (desktop string, err error) {
 	args := v.args()
 	v.cfg.Logf("host: %s %s", v.cfg.Path, strings.Join(args, " "))
@@ -437,12 +462,26 @@ func (v *ffmpegVideo) runOnce() (desktop string, err error) {
 	v.mu.Lock()
 	v.proc = p
 	v.mu.Unlock()
+	var stuck atomic.Bool
+	watchdog := time.AfterFunc(firstFrameTimeout, func() {
+		v.mu.Lock()
+		got := v.gotFrame
+		v.mu.Unlock()
+		if !got {
+			stuck.Store(true)
+			p.kill()
+		}
+	})
 	readErr := v.pump(p.stdout)
+	watchdog.Stop()
 	p.kill()
 	waitErr := p.wait()
 	v.mu.Lock()
 	v.proc = nil
 	v.mu.Unlock()
+	if stuck.Load() {
+		return p.desktop, fmt.Errorf("no picture within %v %s", firstFrameTimeout, strings.TrimSpace(p.stderr.String()))
+	}
 	if msg := strings.TrimSpace(p.stderr.String()); msg != "" {
 		return p.desktop, errors.New(msg)
 	}

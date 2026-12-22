@@ -18,6 +18,12 @@ import (
 // moving again.
 const NoticeSecureDesktop = "secure_desktop"
 
+// Notices about macOS permissions the user has yet to grant.
+const (
+	NoticeScreenPermission = "screen_permission"
+	NoticeInputPermission  = "input_permission" // the picture is not affected
+)
+
 // waitForDesktop returns once the current desktop can be captured, telling
 // the client if that takes a while. It returns false when ctx ends.
 func waitForDesktop(ctx context.Context, notice func(string)) bool {

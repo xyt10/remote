@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Remote</title>
+<style>
+:root { --bg:#0e1014; --panel:#161920; --line:#252a34; --text:#e7e9ee; --muted:#8b919c; --accent:#5fb2ff; --bad:#ff8f8f; --good:#3ccf8e; color-scheme:dark }
+* { box-sizing:border-box }
+body { margin:0; font:15px/1.6 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text) }
+main { max-width:820px; margin:0 auto; padding:40px 24px 60px }
+h1 { font-size:22px; margin:0 } h2 { font-size:17px; margin:0 0 6px }
+[hidden] { display:none !important }
+.sub { color:var(--muted); margin:4px 0 26px }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:20px 22px }
+.two { display:grid; grid-template-columns:1fr 1fr; gap:16px }
+@media (max-width:680px) { .two { grid-template-columns:1fr } }
+.card p { color:var(--muted); font-size:13.5px; margin:0 0 14px }
+label { display:block; font-size:13.5px; color:var(--muted); margin-bottom:12px }
+input { display:block; width:100%; margin-top:5px; padding:10px 12px; font:14px ui-monospace,Menlo,Consolas,monospace; color:var(--text); background:#0f1218; border:1px solid var(--line); border-radius:8px }
+input:focus, button:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:1px }
+button { font:inherit; padding:9px 16px; border-radius:8px; border:1px solid #3a404d; background:#2a2f3a; color:var(--text); cursor:pointer }
+button.primary { background:var(--accent); border-color:var(--accent); color:#08121c; font-weight:600 }
+button:disabled { opacity:.55; cursor:default }
+button.link { background:none; border:0; padding:0; color:var(--accent) }
+.err { color:var(--bad); font-size:13.5px; margin:12px 0 0; white-space:pre-line } .err:empty { display:none }
+.state { font-size:13.5px; margin-bottom:14px } .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--muted); margin-right:7px } .dot.on { background:var(--good) }
+.pin { font:600 34px ui-monospace,Menlo,Consolas,monospace; letter-spacing:8px; color:var(--accent) }
+.row { display:flex; gap:12px; align-items:center; flex-wrap:wrap }
+a { color:var(--accent) } code { font:13px ui-monospace,Menlo,Consolas,monospace; color:#9fb3c8; overflow-wrap:anywhere }
+details { margin-top:18px; color:var(--muted); font-size:13.5px } summary { cursor:pointer }
+</style>
+</head>
+<body>
+<main>
+  <h1>Remote</h1>
+  <div class="sub" id="sub">正在读取…</div>
+
+  <form class="card" id="join" hidden>
+    <h2>加入你的网络</h2>
+    <p>填协调服务器启动时显示的加入码。每台电脑只需要做一次。</p>
+    <label>加入码<input id="code" placeholder="http://1.2.3.4:7470#密钥" autocomplete="off" spellcheck="false" required></label>
+    <div class="row"><button class="primary" id="joinBtn">加入</button><button type="button" class="link" id="joinCancel" hidden>取消</button></div>
+    <p class="err" id="joinErr" role="alert"></p>
+    <details><summary>还没有协调服务器？</summary>
+      在一台两边都能访问到的电脑上（云服务器，或者只在家里用时局域网里常开的一台）运行 <code>remote coord</code>，它会显示加入码。需要放行 TCP 和 UDP 的 7470 端口。</details>
+  </form>
+
+  <div class="two" id="roles" hidden>
+    <section class="card">
+      <h2>控制别的电脑</h2>
+      <p>在浏览器里看画面、操作键盘鼠标。</p>
+      <button class="primary" id="client">打开客户端</button>
+      <p class="err" id="clientErr" role="alert"></p>
+    </section>
+    <section class="card">
+      <h2>让这台电脑能被控制</h2>
+      <div class="state" id="hostState"></div>
+      <div id="pins"></div>
+      <div class="row"><button class="primary" id="install">安装</button><button id="uninstall">停止并取消自启</button></div>
+      <p id="hint" style="margin:12px 0 0"></p>
+      <p class="err" id="hostErr" role="alert"></p>
+    </section>
+  </div>
+  <details id="net" hidden><summary>网络设置</summary>已加入 <code id="control"></code>　<button class="link" id="change">换一个</button></details>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const token = location.hash.slice(1);
+let state = null, busy = false, joining = false;
+async function api(method, path, body) {
+  let r;
+  try { r = await fetch(path, { method, headers: { 'X-Remote-Token': token }, body: body && JSON.stringify(body) }); }
+  catch { throw new Error('程序已经关闭。请重新打开 Remote。'); }
+  if (r.status === 403) throw new Error('这个页面已经过期。请重新打开 Remote。');
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error);
+  return d;
+}
+function show(s) {
+  state = s;
+  const join = !s.joined || joining;
+  $('sub').textContent = '这台电脑：' + s.name;
+  $('join').hidden = !join; $('roles').hidden = join; $('net').hidden = join;
+  $('joinCancel').hidden = !s.joined;
+  $('control').textContent = s.control;
+  const streaming = s.running && s.host.status !== 'idle';
+  $('hostState').innerHTML = '<span class="dot' + (s.running ? ' on' : '') + '"></span>';
+  $('hostState').append(!s.running ? (s.installed ? '已安装，但没有在运行' : '没有安装') : streaming ? '正在被远程查看' : '运行中，等待连接');
+  $('install').hidden = s.running;
+  $('install').textContent = s.installed ? '重新安装' : '安装';
+  $('uninstall').hidden = !s.installed;
+  $('hint').textContent = s.running ? (s.host.clients?.length ? '已配对：' + s.host.clients.map((c) => c.name).join('、') : '第一次连接时，这里会显示配对用的 PIN。')
+    : s.os === 'windows' ? '会请你确认管理员权限。装成系统服务后，开机就能连，锁屏和登录界面也能操作。'
+    : s.os === 'darwin' ? '装好后，请在弹出的系统设置里打开「屏幕录制」和「辅助功能」。' : '登录桌面后自动运行。';
+  $('pins').replaceChildren(...(s.host?.pending || []).map((p) => {
+    const d = document.createElement('div'), n = document.createElement('div'), c = document.createElement('div');
+    n.textContent = `“${p.name}”请求配对，在那台设备上输入：`; c.className = 'pin'; c.textContent = p.pin;
+    d.append(n, c); return d;
+  }));
+}
+async function act(btn, err, text, f) {
+  const old = btn.textContent;
+  $(err).textContent = ''; btn.disabled = true; btn.textContent = text; busy = true;
+  try { return await f(); } catch (e) { $(err).textContent = e.message; }
+  finally { btn.disabled = false; btn.textContent = old; busy = false; if (state) show(state); }
+}
+$('join').onsubmit = (e) => { e.preventDefault(); act($('joinBtn'), 'joinErr', '正在连接…', async () => { const s = await api('POST', '/api/join', { control: $('code').value }); joining = false; state = s; }); };
+$('change').onclick = () => { joining = true; show(state); $('code').focus(); };
+$('joinCancel').onclick = () => { joining = false; show(state); };
+$('client').onclick = () => act($('client'), 'clientErr', '正在启动…', async () => { location.href = (await api('POST', '/api/client/open')).url; });
+$('install').onclick = () => act($('install'), 'hostErr', '正在安装…', async () => { state = await api('POST', '/api/host/install'); });
+$('uninstall').onclick = () => { if (confirm('以后别的设备就连不上这台电脑了。确定吗？')) act($('uninstall'), 'hostErr', '正在停止…', async () => { state = await api('POST', '/api/host/uninstall'); }); };
+async function poll() { if (!busy) try { const s = await api('GET', '/api/state'); if (!busy) show(s); } catch (e) { $('sub').textContent = e.message; } }
+poll(); setInterval(poll, 2000);
+</script>
+</body>
+</html>

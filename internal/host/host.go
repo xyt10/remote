@@ -450,6 +450,9 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 		ds.setDisplay(fc.disp)
 	}
 	fc.notice = func(code string) { ctrl.send(&stream.Msg{Type: stream.MsgNotice, Action: code}) }
+	if _, off := h.input.(nopInjector); auto && !off && !InputAllowed() {
+		fc.notice(NoticeInputPermission)
+	}
 	var video VideoSource
 	var err error
 	switch p.Codec {
