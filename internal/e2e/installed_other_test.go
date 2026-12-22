@@ -6,6 +6,7 @@ import "testing"
 
 func secureDesktop() bool               { return false }
 func signInUser(*testing.T) string      { return "" }
+func leaveAgain(*testing.T)             {}
 func secondHost(*testing.T)             {}
 func onConsole() bool                   { return true }
 func leaveConsole(*testing.T)           {}

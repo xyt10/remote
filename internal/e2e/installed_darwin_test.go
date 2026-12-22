@@ -83,6 +83,33 @@ func secondHost(t *testing.T) {
 	}
 }
 
+// leaveAgain is leaveConsole for that user: it works from their session only.
+func leaveAgain(t *testing.T) {
+	u, err := user.Lookup("remotetest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const exe = "/Users/Shared/remote-e2e.test"
+	if out, err := exec.Command("cp", os.Args[0], exe).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	cmd := exec.Command("sudo", "launchctl", "asuser", u.Uid, "sudo", "-u", "remotetest", "-H",
+		"env", "REMOTE_LEAVE_CONSOLE=1", exe, "-test.run=^TestLeaveConsole$", "-test.v")
+	cmd.Dir = "/"
+	out, err := cmd.CombinedOutput()
+	t.Logf("%v %s", err, out)
+	if err != nil || screenOwner() != "root" {
+		t.Fatalf("the sign-in screen does not show: the screen belongs to %s", screenOwner())
+	}
+}
+
+func TestLeaveConsole(t *testing.T) {
+	if os.Getenv("REMOTE_LEAVE_CONSOLE") == "" {
+		t.Skip("part of TestInstalledHost")
+	}
+	leaveConsole(t)
+}
+
 func testGamepad(*testing.T, func(any)) {}
 func setUpUAC(*testing.T) bool          { return false }
 func openUAC(*testing.T)                {}

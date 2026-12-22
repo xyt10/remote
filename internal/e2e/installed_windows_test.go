@@ -175,4 +175,5 @@ func uacDone() bool {
 
 // signInUser: Windows offers the last user by itself.
 func signInUser(*testing.T) string { return "" }
+func leaveAgain(*testing.T)        {}
 func secondHost(*testing.T)        {}

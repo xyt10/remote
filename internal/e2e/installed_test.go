@@ -384,7 +384,8 @@ func TestInstalledHost(t *testing.T) {
 			send(map[string]any{"type": "action", "action": "sas"})
 		})
 	}
-	func() {
+	signIn := func() {
+		t.Helper()
 		// Signing in ends this session's stream.
 		send, hangUp := connect()
 		defer hangUp()
@@ -398,8 +399,10 @@ func TestInstalledHost(t *testing.T) {
 			watch("jpeg", "signin-failed", 4*time.Second, nil)
 			t.Fatal("signing in from the sign-in screen failed")
 		}
-	}()
+	}
+	signIn()
 	time.Sleep(8 * time.Second)
+	first := name
 	if runtime.GOOS == "darwin" {
 		// Another user than before, so another host. This one's password is
 		// known, so the screen can be unlocked.
@@ -434,6 +437,16 @@ func TestInstalledHost(t *testing.T) {
 		if !within(10*time.Second, func() bool { return !secureDesktop() }) {
 			t.Fatal("the password did not unlock the screen")
 		}
+		// Back to the sign-in screen, and in again: this user's host was
+		// only waiting.
+		leaveAgain(t)
+		time.Sleep(12 * time.Second)
+		name = first
+		watch("jpeg", "signin-again", 5*time.Second, nil)
+		signIn()
+		time.Sleep(12 * time.Second)
+		name = "second"
+		watch("jpeg", "signed-in-again", 5*time.Second, nil)
 	}
 }
 
