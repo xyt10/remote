@@ -38,3 +38,13 @@ func openEditor(t *testing.T, ctx context.Context, file string) func() {
 	}
 	return func() { exec.Command("killall", "TextEdit").Run() }
 }
+
+func noSoundCard(error) bool { return false }
+
+func playSound(t *testing.T, file string) func() {
+	cmd := exec.Command("afplay", file)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return func() { cmd.Process.Kill(); cmd.Wait() }
+}

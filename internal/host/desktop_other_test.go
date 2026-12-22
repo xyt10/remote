@@ -15,3 +15,6 @@ func openEditor(t *testing.T, ctx context.Context, file string) func() {
 	t.Skip("the desktop tests cover Windows and macOS")
 	return nil
 }
+
+func noSoundCard(error) bool                     { return false }
+func playSound(t *testing.T, file string) func() { return func() {} }

@@ -34,15 +34,24 @@ func (h *Host) serveFile(s *quic.Stream, from string, m *stream.Msg) {
 		fileErr(s, errors.New("file transfer is turned off on this host"))
 		return
 	}
-	var err error
-	switch m.Type {
-	case stream.MsgFileList:
-		err = h.fileList(s, joinPath(m.Path, m.Text))
-	case stream.MsgFileGet:
-		err = h.fileGet(s, from, joinPath(m.Path, m.Text))
-	case stream.MsgFilePut:
-		err = h.filePut(s, from, m.Path, m.Text, m.Size)
-	}
+	err := asUser(func(home string) error {
+		switch m.Type {
+		case stream.MsgFileList:
+			return h.fileList(s, joinPath(home, m.Path, m.Text))
+		case stream.MsgFileGet:
+			return h.fileGet(s, from, joinPath(home, m.Path, m.Text))
+		case stream.MsgFilePut:
+			dir := m.Path
+			if dir == "" {
+				dir = h.downloadsDir(home)
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					return err
+				}
+			}
+			return h.filePut(s, from, dir, m.Text, m.Size)
+		}
+		return nil
+	})
 	if err != nil {
 		s.CancelRead(0)
 		fileErr(s, err)
@@ -59,31 +68,30 @@ func homeDir() string {
 
 // joinPath resolves an entry name of a listing (name may be empty). The
 // client never has to know the host's path syntax.
-func joinPath(dir, name string) string {
+func joinPath(home, dir, name string) string {
 	switch {
+	case dir == "" && name == "":
+		return home
 	case name == "":
 		return dir
 	case dir == "/" && runtime.GOOS == "windows":
 		return name // a drive, "C:\"
 	case dir == "":
-		dir = homeDir()
+		dir = home
 	}
 	return filepath.Join(dir, name)
 }
 
 // downloadsDir is where uploads go by default.
-func (h *Host) downloadsDir() string {
+func (h *Host) downloadsDir(home string) string {
 	if h.cfg.FilesDir != "" {
 		return h.cfg.FilesDir
 	}
-	return filepath.Join(homeDir(), "Downloads")
+	return filepath.Join(home, "Downloads")
 }
 
 func (h *Host) fileList(s *quic.Stream, path string) error {
 	res := &stream.Msg{Type: stream.MsgFileResult, OK: true}
-	if path == "" {
-		path = homeDir()
-	}
 	if runtime.GOOS == "windows" && path == "/" {
 		// The top: the drives.
 		res.Path = "/"
@@ -203,12 +211,6 @@ func (h *Host) filePut(s *quic.Stream, from, dir, name string, size int64) error
 	}
 	if size < 0 {
 		return errors.New("bad size")
-	}
-	if dir == "" {
-		dir = h.downloadsDir()
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
 	}
 	tmp, err := os.CreateTemp(dir, ".remote-upload-*")
 	if err != nil {

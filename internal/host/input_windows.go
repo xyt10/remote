@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -100,14 +101,14 @@ var extendedScan = map[uint16]uint16{
 }
 
 type windowsInjector struct {
-	logf    func(string, ...any)
-	region  string
-	jobs    chan func()
-	quit    chan struct{}
-	once    sync.Once
-	desktop uintptr
+	logf   func(string, ...any)
+	region string
+	jobs   chan func()
+	quit   chan struct{}
+	once   sync.Once
 
 	// Owned by the injection thread.
+	desktop  desktopFollower
 	disp     *display // monitor the pointer is mapped onto (nil: primary)
 	held     heldTracker
 	bus      *vigemBus
@@ -124,15 +125,12 @@ func newInjector(opts InjectorOptions) Injector {
 
 func (w *windowsInjector) loop() {
 	runtime.LockOSThread() // SetThreadDesktop is per thread
-	w.attachInputDesktop()
-	defer func() {
-		if w.desktop != 0 {
-			procCloseDesktop.Call(w.desktop)
-		}
-	}()
+	w.desktop.sync()
+	defer w.desktop.close()
 	for {
 		select {
 		case job := <-w.jobs:
+			w.desktop.sync() // lock screen or UAC prompt up, or gone again?
 			job()
 		case <-w.quit:
 			return
@@ -162,29 +160,12 @@ func (w *windowsInjector) wait(job func()) {
 	}
 }
 
-// attachInputDesktop switches this thread to the desktop that currently
-// receives input (Default, Winlogon for the lock screen / UAC, ...).
-func (w *windowsInjector) attachInputDesktop() {
-	const genericAll = 0x10000000
-	h, _, _ := procOpenInputDesktop.Call(0, 0, genericAll)
-	if h == 0 {
-		return
-	}
-	if r, _, _ := procSetThreadDesktop.Call(h); r == 0 {
-		procCloseDesktop.Call(h)
-		return
-	}
-	if w.desktop != 0 {
-		procCloseDesktop.Call(w.desktop)
-	}
-	w.desktop = h
-}
-
 func (w *windowsInjector) send(ptr unsafe.Pointer) {
 	size := unsafe.Sizeof(mouseINPUT{})
 	if r, _, _ := procSendInput.Call(1, uintptr(ptr), size); r == 0 {
 		// Usually ERROR_ACCESS_DENIED after the input desktop changed.
-		w.attachInputDesktop()
+		w.desktop.last = time.Time{}
+		w.desktop.sync()
 		procSendInput.Call(1, uintptr(ptr), size)
 	}
 }

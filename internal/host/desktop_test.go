@@ -3,8 +3,10 @@ package host
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"image"
 	"image/jpeg"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -155,7 +157,7 @@ func TestDesktopCapture(t *testing.T) {
 		var v VideoSource
 		var err error
 		if nativeScreenshot {
-			v = startJPEGVideo(p, false, cfg.disp, testLogf(t))
+			v = startJPEGVideo(p, false, cfg.disp, nil, testLogf(t))
 		} else {
 			v, err = startFFmpegJPEG(cfg, p)
 		}
@@ -212,7 +214,7 @@ func TestDesktopKeys(t *testing.T) {
 	needDesktop(t)
 	inj := newInjector(InjectorOptions{Logf: testLogf(t)})
 	defer inj.Close()
-	for name, code := range map[string]uint16{"left shift": 42, "left ctrl": 29, "F13": 183, "right ctrl": 97, "up": 103} {
+	for name, code := range map[string]uint16{"left shift": 42, "left ctrl": 29, "F13": 183, "right ctrl": 97, "right shift": 54, "right alt": 100, "right meta": 126, "up": 103} {
 		inj.Inject(&stream.InputEvent{Type: stream.InputKey, Code: code, Down: true})
 		if !eventually(2*time.Second, func() bool { return keyIsDown(code) }) {
 			t.Errorf("%s is not down", name)
@@ -288,7 +290,7 @@ func TestDesktopTyping(t *testing.T) {
 
 // desktopShot takes one picture of the default display.
 func desktopShot(t *testing.T) []byte {
-	in, err := captureArgs(desktopFFmpeg(t), "auto", 30, pickDisplay(listDisplays(), 0))
+	in, err := captureArgs(&FFmpegConfig{Path: desktopFFmpeg(t), gdi: true, disp: pickDisplay(listDisplays(), 0)}, 30)
 	if err != nil {
 		t.Log(err)
 		return nil
@@ -305,32 +307,55 @@ func desktopShot(t *testing.T) []byte {
 	return b
 }
 
+// The computer plays a tone; the captured audio must contain it.
 func TestDesktopAudio(t *testing.T) {
 	needDesktop(t)
-	in, err := platformAudio(desktopFFmpeg(t), testLogf(t))
+	ff := desktopFFmpeg(t)
+	in, err := platformAudio(ff, testLogf(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if in == nil {
-		t.Log("no audio source on this machine")
-		return
+	if in == nil || in.open == nil {
+		t.Skip("no way to capture system audio here")
 	}
-	a := startFFmpegAudio(desktopFFmpeg(t), in, testLogf(t))
-	defer a.Close()
-	n := 0
-	limit := time.After(8 * time.Second)
-	for n < 50 {
-		select {
-		case _, ok := <-a.Packets():
-			if !ok {
-				t.Logf("audio ended after %d packets", n)
-				return
-			}
-			n++
-		case <-limit:
-			t.Logf("only %d audio packets (runners have no sound card)", n)
-			return
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	r, args, err := in.open(ctx)
+	if err != nil {
+		if noSoundCard(err) {
+			t.Skipf("this runner has no sound card: %v", err)
+		}
+		t.Fatal(err)
+	}
+	defer r.Close()
+	t.Logf("format %v", args)
+	tone := filepath.Join(t.TempDir(), "tone.wav")
+	if out, err := exec.Command(ff, "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=880:duration=6", "-ar", "48000", "-ac", "2", tone).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	stop := playSound(t, tone)
+	defer stop()
+	if args[1] != "f32le" {
+		t.Skipf("cannot judge %s", args[1])
+	}
+	peak, bytes := 0.0, 0
+	buf := make([]byte, 4096)
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); {
+		n, err := io.ReadFull(r, buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bytes += n
+		for i := 0; i+4 <= n; i += 4 {
+			peak = max(peak, math.Abs(float64(math.Float32frombits(binary.LittleEndian.Uint32(buf[i:])))))
 		}
 	}
-	t.Logf("%d audio packets", n)
+	secs := float64(bytes) / 48000 / 8
+	t.Logf("%.1f s of audio in 5 s, peak %.3f", secs, peak)
+	if secs < 4 || secs > 6.5 {
+		t.Errorf("got %.1f s of audio in 5 s", secs)
+	}
+	if peak < 0.001 {
+		t.Error("the tone was not captured")
+	}
 }

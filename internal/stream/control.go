@@ -54,7 +54,7 @@ type Msg struct {
 	// clipboard
 	Text string `json:"text,omitempty"`
 
-	// action
+	// action / notice
 	Action string `json:"action,omitempty"`
 
 	// file_list / file_get / file_put / file_result
@@ -97,7 +97,9 @@ const (
 	FeatureClipboard = "clipboard"
 	FeatureFiles     = "files"
 	FeatureLock      = "lock"
-	FeatureText      = "text" // InputText events are typed on the host
+	FeatureText      = "text"   // InputText events are typed on the host
+	FeatureSecure    = "secure" // lock screen and administrator prompts can be seen and used
+	FeatureSAS       = "sas"    // ActionSAS works
 )
 
 // VideoParams are the stream settings the client asks for.
@@ -124,7 +126,8 @@ const (
 	MsgPong       = "pong"
 	MsgError      = "error"
 	MsgClipboard  = "clipboard" // both ways: clipboard text changed
-	MsgAction     = "action"    // client: Action (ActionLock)
+	MsgAction     = "action"    // client: Action (ActionLock, ...)
+	MsgNotice     = "notice"    // host: Action says why the picture stands still, "" = it moves again
 
 	// File transfer runs on its own QUIC stream: the client opens it and
 	// sends one of these first, naming a directory (Path, "" = home or the
@@ -142,7 +145,10 @@ const (
 const MaxClipboard = 512 << 10
 
 // Actions.
-const ActionLock = "lock" // lock the host's screen
+const (
+	ActionLock = "lock" // lock the host's screen
+	ActionSAS  = "sas"  // press Ctrl+Alt+Del on a Windows host
+)
 
 // WriteMsg writes a length prefixed JSON message.
 func WriteMsg(w io.Writer, m *Msg) error {

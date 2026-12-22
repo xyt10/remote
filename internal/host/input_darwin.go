@@ -80,10 +80,15 @@ var macMediaKeys = map[uint16]int64{
 	225: 2,  // brightness up
 }
 
-// Modifier keys (evdev) and the event flag each one holds down.
+// Modifier keys (evdev) and the event flags each one holds down: the
+// modifier, and the bit that tells the left key from the right one
+// (NX_DEVICE*KEYMASK). Without the latter macOS does not see the right hand
+// keys go down.
 var modFlags = map[uint16]uint64{
-	29: flagControl, 97: flagControl, 42: flagShift, 54: flagShift,
-	56: flagOption, 100: flagOption, 125: flagCommand, 126: flagCommand,
+	29: flagControl | 0x1, 97: flagControl | 0x2000,
+	42: flagShift | 0x2, 54: flagShift | 0x4,
+	56: flagOption | 0x20, 100: flagOption | 0x40,
+	125: flagCommand | 0x8, 126: flagCommand | 0x10,
 }
 
 type macInjector struct {

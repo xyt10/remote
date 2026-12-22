@@ -5,6 +5,7 @@ package host
 import (
 	"context"
 	"os/exec"
+	"strings"
 	"testing"
 	"unsafe"
 )
@@ -32,4 +33,14 @@ func openEditor(t *testing.T, ctx context.Context, file string) func() {
 		t.Fatal(err)
 	}
 	return func() { exec.Command("taskkill", "/F", "/IM", "notepad.exe").Run(); cmd.Wait() }
+}
+
+func noSoundCard(err error) bool { return strings.Contains(err.Error(), "no default playback device") }
+
+func playSound(t *testing.T, file string) func() {
+	cmd := exec.Command("powershell", "-NoProfile", "-Command", "(New-Object Media.SoundPlayer '"+file+"').PlaySync()")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return func() { cmd.Process.Kill(); cmd.Wait() }
 }

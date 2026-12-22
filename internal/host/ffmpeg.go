@@ -68,15 +68,17 @@ type FFmpegConfig struct {
 	GOP     time.Duration // keyframe interval
 	Logf    func(string, ...any)
 
-	disp *display // monitor to capture (nil: default)
+	disp   *display          // monitor to capture (nil: default)
+	gdi    bool              // Windows: Desktop Duplication does not work here, use GDI
+	notice func(code string) // tells the client why the picture stands still (nil: nobody listens)
 }
 
 // captureArgs returns the ffmpeg input arguments for screen capture of a
 // monitor (nil: the default one). {fps} in a custom capture string is
 // replaced by the frame rate.
-func captureArgs(ffmpeg, capture string, fps int, d *display) ([]string, error) {
-	f := strconv.Itoa(fps)
-	switch capture {
+func captureArgs(cfg *FFmpegConfig, fps int) ([]string, error) {
+	f, d := strconv.Itoa(fps), cfg.disp
+	switch cfg.Capture {
 	case "", "auto":
 		switch runtime.GOOS {
 		case "linux":
@@ -91,7 +93,7 @@ func captureArgs(ffmpeg, capture string, fps int, d *display) ([]string, error) 
 			}
 			return append(args, "-i", display), nil
 		case "windows":
-			return windowsCapture(ffmpeg, f, d), nil
+			return windowsCapture(cfg, f), nil
 		case "darwin":
 			screen := 0
 			if d != nil {
@@ -103,7 +105,7 @@ func captureArgs(ffmpeg, capture string, fps int, d *display) ([]string, error) 
 	case "test":
 		return []string{"-re", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=" + f}, nil
 	}
-	args := splitArgs(strings.ReplaceAll(capture, "{fps}", f))
+	args := splitArgs(strings.ReplaceAll(cfg.Capture, "{fps}", f))
 	if len(args) == 0 {
 		return nil, errors.New("empty capture arguments")
 	}
@@ -113,9 +115,12 @@ func captureArgs(ffmpeg, capture string, fps int, d *display) ([]string, error) 
 // windowsCapture prefers DXGI Desktop Duplication (ffmpeg's ddagrab, the
 // API Sunshine uses: fast, captures full screen games) and falls back to
 // GDI. ddagrab only reaches the outputs of the first graphics adapter;
-// monitors on another one are captured with GDI.
-func windowsCapture(ffmpeg, fps string, d *display) []string {
-	if (d == nil || d.adapter == 0) && hasFilter(ffmpeg, "ddagrab") {
+// monitors on another one are captured with GDI, and so is everything on
+// machines where Duplication fails (no Direct3D 11 device, as on many
+// virtual machines; laptops whose screen hangs off the other GPU).
+func windowsCapture(cfg *FFmpegConfig, fps string) []string {
+	d := cfg.disp
+	if !cfg.gdi && (d == nil || d.adapter == 0) && hasFilter(cfg.Path, "ddagrab") {
 		idx := 0
 		if d != nil {
 			idx = d.index
@@ -233,7 +238,7 @@ type ffmpegVideo struct {
 	cancel context.CancelFunc
 
 	mu          sync.Mutex
-	cmd         *exec.Cmd
+	proc        *captureProc
 	gotFrame    bool // the current ffmpeg process has produced a frame
 	lastKey     time.Time
 	lastRestart time.Time
@@ -270,7 +275,7 @@ func startFFmpegJPEG(cfg FFmpegConfig, p stream.VideoParams) (*ffmpegVideo, erro
 }
 
 func newFFmpegVideo(cfg FFmpegConfig, p stream.VideoParams, mjpeg bool) (*ffmpegVideo, error) {
-	if _, err := captureArgs(cfg.Path, cfg.Capture, p.FPS, cfg.disp); err != nil {
+	if _, err := captureArgs(&cfg, p.FPS); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -304,7 +309,7 @@ func (v *ffmpegVideo) RequestKeyframe() {
 	// While ffmpeg is still starting (hardware encoders and capture APIs can
 	// take seconds) its first frame is a keyframe anyway; killing it would
 	// only start the wait again.
-	if v.cmd == nil || !v.gotFrame {
+	if v.proc == nil || !v.gotFrame {
 		return
 	}
 	if now.Sub(v.lastKey) < 500*time.Millisecond || now.Sub(v.lastRestart) < 2*time.Second {
@@ -316,11 +321,29 @@ func (v *ffmpegVideo) RequestKeyframe() {
 	v.lastRestart = now
 	v.restarting = true
 	v.cfg.Logf("host: restarting encoder for a keyframe")
-	v.cmd.Process.Kill()
+	v.proc.kill()
+}
+
+// follow replaces an ffmpeg that runs on another desktop than the one now
+// on screen, without counting it as a failure.
+func (v *ffmpegVideo) follow(desktop string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.proc != nil && v.proc.desktop != desktop && !v.restarting {
+		v.restarting = true
+		v.proc.kill()
+	}
+}
+
+// usesDuplication tells whether the next run captures with Desktop
+// Duplication, which GDI can stand in for.
+func (v *ffmpegVideo) usesDuplication() bool {
+	in, _ := captureArgs(&v.cfg, v.params.FPS)
+	return len(in) == 4 && strings.HasPrefix(in[3], "ddagrab")
 }
 
 func (v *ffmpegVideo) args() []string {
-	in, _ := captureArgs(v.cfg.Path, v.cfg.Capture, v.params.FPS, v.cfg.disp)
+	in, _ := captureArgs(&v.cfg, v.params.FPS)
 	if v.mjpeg {
 		// ffmpeg's JPEG quality scale: 2 (best) .. 31 (worst).
 		q := 2 + (100-v.params.Quality)*29/99
@@ -343,70 +366,115 @@ func (v *ffmpegVideo) args() []string {
 
 func (v *ffmpegVideo) run() {
 	defer close(v.out)
+	auto := v.cfg.Capture == "" || v.cfg.Capture == "auto"
+	if auto {
+		// The lock screen and administrator prompts are on a desktop of
+		// their own; ffmpeg only sees the one it was started on.
+		go watchInputDesktop(v.ctx, v.follow)
+	}
 	failures := 0
 	for v.ctx.Err() == nil {
+		if auto && !waitForDesktop(v.ctx, v.cfg.notice) {
+			return
+		}
 		start := time.Now()
-		err := v.runOnce()
+		desktop, err := v.runOnce()
 		if v.ctx.Err() != nil {
 			return
 		}
 		v.mu.Lock()
-		restarting := v.restarting
+		restarting, worked := v.restarting, v.gotFrame
 		v.restarting = false
 		v.mu.Unlock()
 		if restarting {
 			continue
+		}
+		if auto && desktop != inputDesktopName() {
+			continue // the desktop was switched away under ffmpeg
 		}
 		if time.Since(start) > 10*time.Second {
 			failures = 0
 		}
 		failures++
 		v.cfg.Logf("host: video encoder stopped: %v", err)
-		if failures >= 3 {
+		if !worked && failures >= 2 && v.usesDuplication() {
+			v.cfg.Logf("host: Desktop Duplication does not work here, capturing with GDI instead")
+			v.cfg.gdi = true
+			failures = 0
+			continue
+		}
+		if failures >= 5 || !worked && failures >= 3 {
 			v.mu.Lock()
 			v.err = fmt.Errorf("video capture failed: %v", err)
 			v.mu.Unlock()
 			return
 		}
+		// Changing the resolution or starting a full screen game ends the
+		// capture; pick up again at once then.
+		pause := time.Second
+		if worked || v.usesDuplication() {
+			pause = 200 * time.Millisecond
+		}
 		select {
 		case <-v.ctx.Done():
 			return
-		case <-time.After(time.Second):
+		case <-time.After(pause):
 		}
 	}
 }
 
-func (v *ffmpegVideo) runOnce() error {
+// runOnce runs one ffmpeg to its end and tells which desktop it was on.
+func (v *ffmpegVideo) runOnce() (desktop string, err error) {
 	args := v.args()
-	cmd := exec.CommandContext(v.ctx, v.cfg.Path, args...)
-	hideWindow(cmd)
-	var stderr bytes.Buffer
-	cmd.Stderr = &limitedWriter{w: &stderr, n: 4096}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
 	v.cfg.Logf("host: %s %s", v.cfg.Path, strings.Join(args, " "))
-	if err := cmd.Start(); err != nil {
-		return err
-	}
 	v.mu.Lock()
-	v.cmd = cmd
 	v.gotFrame = false
 	v.mu.Unlock()
-	readErr := v.pump(stdout)
-	cmd.Process.Kill()
-	waitErr := cmd.Wait()
+	p, err := startCaptureProc(v.ctx, v.cfg.Path, args)
+	if err != nil {
+		return inputDesktopName(), err
+	}
 	v.mu.Lock()
-	v.cmd = nil
+	v.proc = p
 	v.mu.Unlock()
-	if msg := strings.TrimSpace(stderr.String()); msg != "" {
-		return errors.New(msg)
+	readErr := v.pump(p.stdout)
+	p.kill()
+	waitErr := p.wait()
+	v.mu.Lock()
+	v.proc = nil
+	v.mu.Unlock()
+	if msg := strings.TrimSpace(p.stderr.String()); msg != "" {
+		return p.desktop, errors.New(msg)
 	}
 	if waitErr != nil {
-		return waitErr
+		return p.desktop, waitErr
 	}
-	return readErr
+	return p.desktop, readErr
+}
+
+// captureProc is a running ffmpeg that writes video to stdout.
+type captureProc struct {
+	desktop string // Windows desktop it runs on
+	stdout  io.Reader
+	stderr  *bytes.Buffer // complete after wait
+	kill    func()
+	wait    func() error
+}
+
+func execCaptureProc(ctx context.Context, path string, args []string) (*captureProc, error) {
+	cmd := exec.CommandContext(ctx, path, args...)
+	hideWindow(cmd)
+	p := &captureProc{stderr: &bytes.Buffer{}, wait: cmd.Wait}
+	cmd.Stderr = &limitedWriter{w: p.stderr, n: 4096}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	p.stdout, p.kill = stdout, func() { cmd.Process.Kill() }
+	return p, nil
 }
 
 func (v *ffmpegVideo) pump(r io.Reader) error {
@@ -615,6 +683,9 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+// copyFrom drains r, keeping the first n bytes.
+func (l *limitedWriter) copyFrom(r io.Reader) { io.Copy(l, r) }
 
 // splitArgs splits a command line, honouring single and double quotes.
 func splitArgs(s string) []string {
