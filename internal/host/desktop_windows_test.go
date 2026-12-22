@@ -22,7 +22,7 @@ func pointerPos() (float64, float64) {
 }
 
 func keyIsDown(code uint16) bool {
-	vk := map[uint16]uintptr{42: 0xA0, 29: 0xA2, 97: 0xA3, 183: 0x7C, 103: 0x26}[code]
+	vk := map[uint16]uintptr{42: 0xA0, 29: 0xA2, 97: 0xA3, 54: 0xA1, 183: 0x7C, 103: 0x26}[code]
 	r, _, _ := user32.NewProc("GetAsyncKeyState").Call(vk)
 	return r&0x8000 != 0
 }

@@ -43,7 +43,9 @@ type Config struct {
 	Injector      Injector // overrides the platform injector (tests)
 	// Awake: AwakeStream (default), AwakeAlways or AwakeOff.
 	Awake string
-	Logf  func(string, ...any)
+	// ShowPIN shows pairing PINs on this computer's screen, too.
+	ShowPIN bool
+	Logf    func(string, ...any)
 }
 
 // Host serves streams.
@@ -64,6 +66,7 @@ type Host struct {
 	inputOwner *quic.Conn   // connection whose input was injected last
 	status     atomic.Value // string
 	frameID    atomic.Uint32
+	pinShown   atomic.Bool // a PIN window is open
 }
 
 // New creates a host on a running mesh node.
@@ -121,6 +124,12 @@ func New(node *mesh.Node, cfg Config) (*Host, error) {
 	}
 	p.notify = func(pp *PendingPIN) {
 		cfg.Logf("host: ==== pairing request from %q: PIN %s (valid 2 minutes) ====", pp.Name, pp.PIN)
+		if cfg.ShowPIN && h.pinShown.CompareAndSwap(false, true) {
+			go func() {
+				defer h.pinShown.Store(false)
+				showPIN(pp.Name, pp.PIN)
+			}()
+		}
 	}
 	h.status.Store("idle")
 	return h, nil

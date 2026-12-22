@@ -214,7 +214,11 @@ func TestDesktopKeys(t *testing.T) {
 	needDesktop(t)
 	inj := newInjector(InjectorOptions{Logf: testLogf(t)})
 	defer inj.Close()
-	for name, code := range map[string]uint16{"left shift": 42, "left ctrl": 29, "F13": 183, "right ctrl": 97, "right shift": 54, "right alt": 100, "right meta": 126, "up": 103} {
+	keys := map[string]uint16{"left shift": 42, "left ctrl": 29, "F13": 183, "right ctrl": 97, "right shift": 54, "up": 103}
+	if runtime.GOOS == "darwin" { // on Windows these open menus when released
+		keys["right alt"], keys["right meta"] = 100, 126
+	}
+	for name, code := range keys {
 		inj.Inject(&stream.InputEvent{Type: stream.InputKey, Code: code, Down: true})
 		if !eventually(2*time.Second, func() bool { return keyIsDown(code) }) {
 			t.Errorf("%s is not down", name)

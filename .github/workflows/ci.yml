@@ -38,6 +38,12 @@ jobs:
       - name: Install ffmpeg (macOS)
         if: runner.os == 'macOS'
         run: brew install ffmpeg
+      # Runners have no sound card; this driver gives them one to play to.
+      - name: Install a virtual sound card (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install --cask blackhole-2ch
+          sudo killall coreaudiod || true
       - name: Install ffmpeg (Windows)
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
@@ -60,6 +66,14 @@ jobs:
           REMOTE_DESKTOP_TEST: "1"
           REMOTE_DESKTOP_OUT: ${{ github.workspace }}/desktop-out
         run: go test -count=1 -v -timeout 10m -run TestDesktop ./internal/host
+      # The way users run it: installed, started by the system, watched from
+      # another node. The last step: it leaves the screen locked.
+      - name: Installed host (Windows, macOS)
+        if: always() && runner.os != 'Linux'
+        shell: bash
+        env:
+          REMOTE_DESKTOP_OUT: ${{ github.workspace }}/desktop-out
+        run: scripts/ci-installed-host.sh
       - uses: actions/upload-artifact@v4
         if: always() && runner.os != 'Linux'
         with:

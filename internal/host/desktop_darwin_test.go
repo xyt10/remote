@@ -3,6 +3,7 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"os/exec"
 	"testing"
@@ -22,10 +23,18 @@ func pointerPos() (float64, float64) {
 	return p.X, p.Y
 }
 
+// keyIsDown asks macOS for its idea of the keyboard. Its per-key table only
+// knows the left modifiers; what applications see of any modifier is in the
+// flags, with a bit for the side.
 func keyIsDown(code uint16) bool {
 	cg, err := purego.Dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 	if err != nil {
 		panic(err)
+	}
+	if want, ok := modFlags[code]; ok {
+		var flags func(src int32) uint64
+		purego.RegisterLibFunc(&flags, cg, "CGEventSourceFlagsState")
+		return flags(cgEventSourceHIDState)&want == want
 	}
 	var state func(src int32, key uint16) bool
 	purego.RegisterLibFunc(&state, cg, "CGEventSourceKeyState")
@@ -42,9 +51,13 @@ func openEditor(t *testing.T, ctx context.Context, file string) func() {
 func noSoundCard(error) bool { return false }
 
 func playSound(t *testing.T, file string) func() {
+	devs, _ := exec.Command("system_profiler", "SPAudioDataType").Output()
+	t.Logf("%s", devs)
 	cmd := exec.Command("afplay", file)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	return func() { cmd.Process.Kill(); cmd.Wait() }
+	return func() { cmd.Process.Kill(); t.Logf("afplay: %v %s", cmd.Wait(), out.String()) }
 }

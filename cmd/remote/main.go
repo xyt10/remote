@@ -77,6 +77,15 @@ func main() {
 		err = runUninstall(os.Args[2:])
 	case "autostart":
 		err = runAutostart(ctx, os.Args[2:])
+	// The Windows service (service_windows.go); not for typing by hand.
+	case "install-service":
+		err = runInstallService(os.Args[2:])
+	case "uninstall-service":
+		err = runUninstallService()
+	case "service":
+		err = runService()
+	case "service-worker":
+		err = runServiceWorker(ctx)
 	case "setup":
 		err = runSetup(os.Args[2:])
 	case "licenses":
@@ -182,7 +191,7 @@ func portOf(listen string) string {
 type hostOpts struct {
 	nf                                     nodeFlags
 	ffmpeg, capture, encoder, audio, admin string
-	pointer, filesDir                      string
+	pointer, filesDir, awake               string
 	gop                                    time.Duration
 	fec                                    int
 	noInput, noClipboard, noFiles          bool
@@ -202,6 +211,7 @@ func hostFlagSet(o *hostOpts) *flag.FlagSet {
 	fs.BoolVar(&o.noClipboard, "no-clipboard", false, "关闭剪贴板同步")
 	fs.BoolVar(&o.noFiles, "no-files", false, "关闭文件传输（浏览/下载主机文件、上传文件到主机）")
 	fs.StringVar(&o.filesDir, "files-dir", "", "上传的文件存到哪里（默认：用户的“下载”文件夹）")
+	fs.StringVar(&o.awake, "awake", host.AwakeStream, "防休眠：stream（有人在看时不休眠、不关屏）、always（接电源时一直不休眠，随时能连上）、off")
 	fs.StringVar(&o.pointer, "pointer-region", "screen", "Windows：绝对鼠标坐标对应 screen（主屏幕，默认抓的就是它）或 desktop（自定义抓整个虚拟桌面时）")
 	return fs
 }
@@ -237,6 +247,11 @@ func runHost(ctx context.Context, args []string) error {
 	var o hostOpts
 	hostFlagSet(&o).Parse(args)
 	nf := &o.nf
+	switch o.awake {
+	case host.AwakeStream, host.AwakeAlways, host.AwakeOff:
+	default:
+		return fmt.Errorf("-awake 只能是 stream、always 或 off，不能是 %q", o.awake)
+	}
 
 	node, err := nf.start(ctx, true)
 	if err != nil {
@@ -253,6 +268,8 @@ func runHost(ctx context.Context, args []string) error {
 		NoFiles:       o.noFiles,
 		FilesDir:      o.filesDir,
 		PointerRegion: o.pointer,
+		Awake:         o.awake,
+		ShowPIN:       true,
 		Logf:          log.Printf,
 	})
 	if err != nil {

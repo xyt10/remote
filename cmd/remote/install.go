@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -22,8 +23,9 @@ import (
 //	Linux    a systemd user unit tied to the graphical session
 //	macOS    a LaunchAgent (runs in the logged-in GUI session, so screen
 //	         capture and input work once the permissions are granted)
-//	Windows  a scheduled task at logon with highest privileges, so the host
-//	         can also control elevated (administrator) windows
+//	Windows  a service for the host, which also reaches the sign-in screen,
+//	         the lock screen and administrator prompts (service_windows.go);
+//	         for the client, or with -as-user, a scheduled task at logon
 
 func autostartName(role string) string { return "remote-" + role }
 
@@ -63,6 +65,12 @@ func runInstall(args []string) error {
 	if err != nil {
 		return err
 	}
+	asUser := false
+	rest = slices.DeleteFunc(slices.Clone(rest), func(a string) bool {
+		match := a == "-as-user" || a == "--as-user"
+		asUser = asUser || match
+		return match
+	})
 	rest = completeArgs(role, rest)
 	// Validate the flags now rather than failing silently at next login.
 	if err := validateFlags(role, rest); err != nil {
@@ -73,6 +81,13 @@ func runInstall(args []string) error {
 		return err
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
+	if runtime.GOOS == "windows" && role == "host" && !asUser {
+		err := installHostService(rest)
+		if !errors.Is(err, errNoAdmin) {
+			return err
+		}
+		fmt.Println("没有得到管理员权限，改为登录后以普通方式运行：锁屏、登录界面和管理员确认框会看不到。想要完整功能，请重新运行并在确认框里点\"是\"。")
+	}
 	if role == "host" {
 		// Drivers need someone at the machine to approve them; this is the
 		// moment. A missing one only disables that feature.
@@ -107,8 +122,12 @@ func runUninstall(args []string) error {
 		run("launchctl", "unload", "-w", plist)
 		os.Remove(plist)
 	case "windows":
-		run("schtasks", "/Delete", "/F", "/TN", taskName(role))
-		os.Remove(autostartArgsPath(role))
+		if role == "host" && serviceExists() {
+			if err := uninstallHostService(); err != nil {
+				return err
+			}
+		}
+		removeTask(role)
 	default:
 		return fmt.Errorf("autostart is not supported on %s", runtime.GOOS)
 	}
@@ -314,6 +333,16 @@ func utf16File(s string) []byte {
 	return b
 }
 
+// removeTask stops and deletes the logon task, if there is one.
+func removeTask(role string) {
+	if exec.Command("schtasks", "/Query", "/TN", taskName(role)).Run() != nil {
+		return
+	}
+	exec.Command("schtasks", "/End", "/TN", taskName(role)).Run()
+	run("schtasks", "/Delete", "/F", "/TN", taskName(role))
+	os.Remove(autostartArgsPath(role))
+}
+
 func installTask(role, exe string, args []string) error {
 	// The command line of a task is limited to 261 characters, so the
 	// arguments live in a file and the task runs `remote autostart <role>`.
@@ -359,24 +388,27 @@ func runAutostart(ctx context.Context, args []string) error {
 	if err := json.Unmarshal(b, &saved); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(defaultStateDir(role), "remote.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err == nil {
-		log.SetOutput(f)
-		os.Stdout, os.Stderr = f, f
-	}
+	logTo(filepath.Join(defaultStateDir(role), "remote.log"))
 	hideConsole()
-	// Keep going like a service: at logon the network is often not up yet,
-	// and Task Scheduler does not restart a program that exits with an error.
+	keepRunning(ctx, role, func() error {
+		if role == "host" {
+			return runHost(ctx, saved)
+		}
+		return runClient(ctx, saved)
+	})
+	return nil
+}
+
+// keepRunning keeps going like a service: at startup the network is often
+// not up yet, and neither Task Scheduler nor our own service should have to
+// start a new process for that.
+func keepRunning(ctx context.Context, role string, f func() error) {
 	backoff := 5 * time.Second
 	for {
 		start := time.Now()
-		if role == "host" {
-			err = runHost(ctx, saved)
-		} else {
-			err = runClient(ctx, saved)
-		}
+		err := f()
 		if ctx.Err() != nil {
-			return nil
+			return
 		}
 		if time.Since(start) > 5*time.Minute {
 			backoff = 5 * time.Second
@@ -384,7 +416,7 @@ func runAutostart(ctx context.Context, args []string) error {
 		log.Printf("autostart: %s stopped (%v), restarting in %v", role, err, backoff)
 		select {
 		case <-ctx.Done():
-			return nil
+			return
 		case <-time.After(backoff):
 		}
 		backoff = min(backoff*2, time.Minute)
