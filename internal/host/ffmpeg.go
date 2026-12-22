@@ -350,11 +350,19 @@ func (v *ffmpegVideo) usesDuplication() bool {
 
 func (v *ffmpegVideo) args() []string {
 	in, _ := captureArgs(&v.cfg, v.params.FPS)
+	var rate []string
+	if in[0] == "-f" && in[1] == "avfoundation" {
+		// ffmpeg takes AVFoundation's time base for its frame rate, a
+		// million a second: H.264 would get a few bits per frame (a grey
+		// picture) and JPEG hundreds of copies of each.
+		rate = []string{"-r", strconv.Itoa(max(v.params.FPS, 1))}
+	}
 	if v.mjpeg {
 		// ffmpeg's JPEG quality scale: 2 (best) .. 31 (worst).
 		q := 2 + (100-v.params.Quality)*29/99
 		args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-fflags", "nobuffer"}
 		args = append(args, in...)
+		args = append(args, rate...)
 		return append(args, "-vf", scaleFilter(v.params)+"format=yuvj420p", "-c:v", "mjpeg", "-q:v", strconv.Itoa(q),
 			"-an", "-f", "mjpeg", "-flush_packets", "1", "pipe:1")
 	}
@@ -366,6 +374,7 @@ func (v *ffmpegVideo) args() []string {
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-fflags", "nobuffer"}
 	args = append(args, pre...)
 	args = append(args, in...)
+	args = append(args, rate...)
 	args = append(args, post...)
 	return append(args, "-an", "-f", "flv", "-flvflags", "no_duration_filesize", "-flush_packets", "1", "pipe:1")
 }

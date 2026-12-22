@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"os/exec"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/ebitengine/purego"
 )
@@ -44,6 +46,13 @@ func keyIsDown(code uint16) bool {
 func openEditor(t *testing.T, ctx context.Context, file string) func() {
 	if out, err := exec.CommandContext(ctx, "open", "-a", "TextEdit", file).CombinedOutput(); err != nil {
 		t.Fatalf("open TextEdit: %v %s", err, out)
+	}
+	if !eventually(time.Minute, func() bool {
+		app, _ := exec.Command("lsappinfo", "front").Output()
+		name, _ := exec.Command("lsappinfo", "info", "-only", "name", strings.TrimSpace(string(app))).Output()
+		return strings.Contains(string(name), "TextEdit")
+	}) {
+		t.Fatal("TextEdit did not come to the front")
 	}
 	return func() { exec.Command("killall", "TextEdit").Run() }
 }

@@ -52,6 +52,15 @@ untar() { # ARCHIVE PATTERN: print the matching member
   fi
 }
 
+unzipped() { # ARCHIVE PATTERN: print the matching member
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -p "$1" "$2"
+  else
+    # Git Bash has no unzip, but Windows' own tar reads zip files.
+    "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xOf "$1" "$2"
+  fi
+}
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 notice="$out/NOTICE.txt"
@@ -84,8 +93,8 @@ if [ -n "$url" ]; then
   [ "$os" = windows ] && exe=ffmpeg.exe
   case "$url" in
     *.zip)
-      unzip -p "$arc" "*/bin/$exe" >"$tmp/$exe"
-      unzip -p "$arc" "*/LICENSE.txt" >"$out/licenses/ffmpeg.txt" || true
+      unzipped "$arc" "*/bin/$exe" >"$tmp/$exe"
+      unzipped "$arc" "*/LICENSE.txt" >"$out/licenses/ffmpeg.txt" || true
       recipe=https://github.com/BtbN/FFmpeg-Builds ;;
     *.tar.xz)
       untar "$arc" "*/bin/$exe" >"$tmp/$exe"

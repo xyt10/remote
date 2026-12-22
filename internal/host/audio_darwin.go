@@ -233,8 +233,17 @@ func (s *sckAudio) samples(sbuf uintptr) {
 		return
 	}
 	var list audioBufferList
-	var block uintptr
-	if r := cmGetBufferList(sbuf, nil, &list, unsafe.Sizeof(list), 0, 0, 0, &block); r != 0 {
+	var block, size uintptr
+	// The size has to be exactly what the buffer needs, not more.
+	r := cmGetBufferList(sbuf, &size, nil, 0, 0, 0, 0, nil)
+	if r == 0 && size > unsafe.Sizeof(list) {
+		s.stopped(fmt.Errorf("system audio has too many channels (%d)", f.Channels))
+		return
+	}
+	if r == 0 {
+		r = cmGetBufferList(sbuf, nil, &list, size, 0, 0, 0, &block)
+	}
+	if r != 0 {
 		if s.bad++; s.bad == 1 {
 			s.logf("host: system audio: cannot read a buffer (error %d)", r)
 		}
@@ -253,7 +262,7 @@ func (s *sckAudio) samples(sbuf uintptr) {
 		return d[min(c, ch-1, len(d)):], ch
 	}
 	l, ls := channel(0)
-	r, rs := channel(1)
+	rt, rs := channel(1)
 	if s.buffers == 1 {
 		s.logf("host: system audio: %.0f Hz, %d channels, flags %#x, %d samples in %d buffers of %d bytes",
 			f.Rate, f.Channels, f.Flags, n, list.N, list.Buffers[0].Size)
@@ -262,9 +271,9 @@ func (s *sckAudio) samples(sbuf uintptr) {
 		s.peak = max(s.peak, x)
 	}
 	out := make([]byte, 0, n*8)
-	for i := 0; i < n && i*ls < len(l) && i*rs < len(r); i++ {
+	for i := 0; i < n && i*ls < len(l) && i*rs < len(rt); i++ {
 		out = binary.LittleEndian.AppendUint32(out, math.Float32bits(l[i*ls]))
-		out = binary.LittleEndian.AppendUint32(out, math.Float32bits(r[i*rs]))
+		out = binary.LittleEndian.AppendUint32(out, math.Float32bits(rt[i*rs]))
 	}
 	select {
 	case s.pcm <- out:

@@ -37,15 +37,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Install ffmpeg (macOS)
         if: runner.os == 'macOS'
-        # Homebrew has no ready-made ffmpeg for Intel Macs any more.
+        # The ffmpeg that release builds carry.
         run: |
-          if [ "$(uname -m)" = arm64 ]; then
-            brew install ffmpeg
-          else
-            scripts/deps.sh darwin amd64 "$RUNNER_TEMP/assets"
-            gunzip -c "$RUNNER_TEMP/assets/ffmpeg.gz" > "$RUNNER_TEMP/ffmpeg"
-            sudo install -m 755 "$RUNNER_TEMP/ffmpeg" /usr/local/bin/ffmpeg
-          fi
+          scripts/deps.sh darwin "$(go env GOARCH)" "$RUNNER_TEMP/assets"
+          gunzip -c "$RUNNER_TEMP/assets/ffmpeg.gz" > "$RUNNER_TEMP/ffmpeg"
+          sudo mkdir -p /usr/local/bin
+          sudo install -m 755 "$RUNNER_TEMP/ffmpeg" /usr/local/bin/ffmpeg
       # Runners have no sound card; this driver gives them one to play to.
       - name: Install a virtual sound card (macOS)
         if: runner.os == 'macOS'

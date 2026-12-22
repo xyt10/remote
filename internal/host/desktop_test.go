@@ -167,6 +167,9 @@ func TestDesktopCapture(t *testing.T) {
 		defer v.Close()
 		frames, first := collect(t, v, 2*time.Second)
 		t.Logf("first frame after %v, then %d frames in 2 s", first, len(frames))
+		if len(frames) > 40 {
+			t.Errorf("%d frames in 2 s at 10 fps", len(frames))
+		}
 		img := checkPicture(t, "jpeg", frames[len(frames)-1].data)
 		if w, h := screenSize(); img.Bounds().Dx() != w || img.Bounds().Dy() != h {
 			t.Errorf("picture is %v, screen is %dx%d", img.Bounds().Size(), w, h)
@@ -261,9 +264,13 @@ func TestDesktopTyping(t *testing.T) {
 			time.Sleep(30 * time.Millisecond)
 		}
 	}
+	clicks := []bool{true, false}
+	if runtime.GOOS == "darwin" {
+		clicks = nil // the editor has the focus; a click beside it hides all windows
+	}
 	inj.Inject(&stream.InputEvent{Type: stream.InputMouseAbs, X: 32768, Y: 32768})
 	time.Sleep(100 * time.Millisecond)
-	for _, down := range []bool{true, false} {
+	for _, down := range clicks {
 		inj.Inject(&stream.InputEvent{Type: stream.InputMouseBtn, Button: 0, Down: down})
 		time.Sleep(50 * time.Millisecond)
 	}
