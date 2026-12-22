@@ -44,6 +44,7 @@ func keyIsDown(code uint16) bool {
 }
 
 func waitForEditor(*testing.T) {}
+func warmUpEditor(*testing.T)  {}
 
 func openEditor(t *testing.T, ctx context.Context, file string) func() {
 	if out, err := exec.CommandContext(ctx, "open", "-a", "TextEdit", file).CombinedOutput(); err != nil {

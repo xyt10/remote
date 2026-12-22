@@ -12,6 +12,7 @@ func pointerPos() (float64, float64)     { return 0, 0 }
 func keyIsDown(uint16) bool              { return false }
 
 func waitForEditor(*testing.T) {}
+func warmUpEditor(*testing.T)  {}
 
 func openEditor(t *testing.T, ctx context.Context, file string) func() {
 	t.Skip("the desktop tests cover Windows and macOS")

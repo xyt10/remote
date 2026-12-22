@@ -4,13 +4,17 @@ package host
 
 import (
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/xyt10/remote/internal/stream"
 )
 
 func pointerSpace() (x, y, w, h float64) {
@@ -28,6 +32,27 @@ func keyIsDown(code uint16) bool {
 	vk := map[uint16]uintptr{42: 0xA0, 29: 0xA2, 97: 0xA3, 54: 0xA1, 183: 0x7C, 103: 0x26}[code]
 	r, _, _ := user32.NewProc("GetAsyncKeyState").Call(vk)
 	return r&0x8000 != 0
+}
+
+// warmUpEditor starts the editor once before it counts. The Notepad of a new
+// Windows 11 is busy for seconds after its very first keys. It works through
+// them later, and looks only then whether Ctrl or Shift is down: a shortcut
+// becomes a letter, with a real keyboard, too.
+func warmUpEditor(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "first.txt")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stop := openEditor(t, context.Background(), file)
+	defer stop()
+	time.Sleep(3 * time.Second)
+	inj := newInjector(InjectorOptions{Logf: testLogf(t)})
+	defer inj.Close()
+	inj.Inject(&stream.InputEvent{Type: stream.InputKey, Code: 35, Down: true})
+	inj.Inject(&stream.InputEvent{Type: stream.InputKey, Code: 35})
+	inj.Inject(&stream.InputEvent{Type: stream.InputText, Text: "你好 😀"})
+	time.Sleep(5 * time.Second)
+	waitForEditor(t)
 }
 
 func openEditor(t *testing.T, ctx context.Context, file string) func() {
@@ -51,10 +76,7 @@ func openEditor(t *testing.T, ctx context.Context, file string) func() {
 	return func() { exec.Command("taskkill", "/F", "/IM", "notepad.exe").Run(); cmd.Wait() }
 }
 
-// waitForEditor waits until Notepad has time for keys. The first Chinese
-// characters and emoji keep it busy for a while (it loads the fonts), and a
-// shortcut that comes meanwhile is only a letter for it: when it gets to the
-// key it asks whether Ctrl is down, and by then it is not.
+// waitForEditor waits until Notepad has time for keys (see warmUpEditor).
 func waitForEditor(t *testing.T) {
 	start, quick, slowest := time.Now(), 0, time.Duration(0)
 	for quick < 10 && time.Since(start) < 20*time.Second {

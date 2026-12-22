@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -239,10 +240,13 @@ func TestDesktopKeys(t *testing.T) {
 	}
 }
 
+var editorWarm sync.Once
+
 // Typing into a real editor: keys, a shortcut and Unicode text, read back
 // through the clipboard.
 func TestDesktopTyping(t *testing.T) {
 	needDesktop(t)
+	editorWarm.Do(func() { warmUpEditor(t) })
 	file := filepath.Join(t.TempDir(), "typed.txt")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
