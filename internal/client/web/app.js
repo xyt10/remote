@@ -2,7 +2,11 @@ import { KEYMAP } from './keymap.js';
 
 const $ = (s) => document.querySelector(s);
 const KIND_VIDEO = 1, KIND_AUDIO = 2;
-const EV = { KEY: 1, REL: 2, ABS: 3, BTN: 4, SCROLL: 5, PAD: 6, PADOFF: 7 };
+const EV = { KEY: 1, REL: 2, ABS: 3, BTN: 4, SCROLL: 5, PAD: 6, PADOFF: 7, TEXT: 8 };
+// macOS browsers report Caps Lock oddly (some send keydown when it turns on
+// and keyup when it turns off, some both on every press). The host expects
+// one press per toggle, so the page follows the Caps Lock state instead.
+const MAC_CLIENT = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
 // ---------- settings ----------
 const defaults = { res: '1920x1080', fps: '60', bitrate: 20, codec: 'h264', audio: true, relmouse: false };
@@ -26,10 +30,14 @@ function save(k, v) { settings[k] = v; localStorage.setItem('remote.settings', J
 
 // ---------- host list ----------
 let peersTimer;
+let apiToken = ''; // guards the file endpoints, readable only by this page
+const peerOS = {};
 async function refreshPeers() {
   try {
     const r = await fetch('/api/peers');
     const data = await r.json();
+    apiToken = data.token || apiToken;
+    for (const p of data.peers || []) peerOS[p.name] = p.os;
     const s = data.self;
     $('#self').innerHTML = s && s.name ? `本机 <b>${esc(s.name)}</b> · ${esc(s.ip)}` : '正在加入网络…';
     const hosts = (data.peers || []).filter((p) => p.host);
@@ -102,7 +110,8 @@ class Session {
 
     const ws = (this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/session`));
     ws.binaryType = 'arraybuffer';
-    ws.onopen = () => ws.send(JSON.stringify({ type: 'connect', host, video, audio }));
+    const display = (settings.displays || {})[host] || 0;
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'connect', host, video, audio, display }));
     ws.onmessage = (e) => (typeof e.data === 'string' ? this.onControl(JSON.parse(e.data)) : this.onData(e.data));
     ws.onclose = () => this.end(this.lastError || '连接已关闭');
 
@@ -120,7 +129,10 @@ class Session {
       case 'hello':
         $('#streamName').textContent = m.host;
         this.setStatus(m.paired ? '正在启动串流…' : '');
+        this.features = new Set(m.features || []);
+        this.onHello(m);
         break;
+      case 'clipboard': this.gotClipboard(m.text); break;
       case 'pair_required': pinDialog.open(this); break;
       case 'pair_failed': pinDialog.error(m.error || 'PIN 错误'); break;
       case 'paired': pinDialog.close(); this.setStatus('配对成功，正在启动串流…'); break;
@@ -144,6 +156,69 @@ class Session {
   }
 
   requestKeyframe() { this.send({ type: 'idr' }); }
+
+  onHello(m) {
+    const ds = m.displays || [], sel = $('#display');
+    sel.hidden = ds.length < 2;
+    sel.replaceChildren(new Option('显示器：默认', 0), ...ds.map((d, i) =>
+      new Option(`显示器 ${i + 1}：${d.w}×${d.h}${d.primary ? '（主）' : ''}`, i + 1)));
+    sel.value = m.display > 0 && m.display <= ds.length ? m.display : 0;
+    sel.onchange = () => this.switchDisplay(+sel.value);
+    buildKeysMenu(this, peerOS[this.host], this.features.has('lock'), this.features.has('text'));
+    $('#btnClip').hidden = !this.features.has('clipboard');
+    $('#btnFiles').hidden = !this.features.has('files');
+    if (this.features.has('clipboard')) this.startClipboard();
+  }
+
+  switchDisplay(n) {
+    save('displays', Object.assign({}, settings.displays, { [this.host]: n }));
+    this.releaseAll();
+    this.video.reset();
+    this.setStatus('正在切换显示器…');
+    this.send({ type: 'display', display: n });
+    this.canvas.focus();
+  }
+
+  // ----- clipboard -----
+  // Chromium browsers let a focused page read the clipboard once the user
+  // allowed it, so changes sync both ways on their own. Elsewhere reading
+  // needs a click: the toolbar button sends the local clipboard.
+  async startClipboard() {
+    this.clipLast = null;
+    this.clipPending = null;
+    let auto = false;
+    try { auto = (await navigator.permissions.query({ name: 'clipboard-read' })).state !== 'denied'; } catch {}
+    if (!navigator.clipboard?.readText) auto = false;
+    this.clipAuto = auto;
+    const tick = () => { if (document.hasFocus()) { if (this.clipAuto) this.pushClipboard(); this.flushClipboard(); } };
+    window.addEventListener('focus', tick);
+    this.cleanup.push(() => window.removeEventListener('focus', tick));
+    this.clipTimer = setInterval(tick, 1000);
+  }
+  async pushClipboard(manual) {
+    try {
+      const t = await navigator.clipboard.readText();
+      if (t && t.length <= 512 * 1024 && (manual || t !== this.clipLast)) {
+        this.clipLast = t;
+        this.send({ type: 'clipboard', text: t });
+        if (manual) toast('已把本机剪贴板发送到主机');
+      }
+    } catch (e) {
+      if (manual) toast('浏览器不允许读取剪贴板：' + e.message);
+      else this.clipAuto = false; // denied: stop asking every second
+    }
+  }
+  gotClipboard(t) {
+    if (t === this.clipLast) return;
+    this.clipLast = t;
+    this.clipPending = t;
+    this.flushClipboard();
+  }
+  async flushClipboard() {
+    const t = this.clipPending;
+    if (t == null || !document.hasFocus()) return;
+    try { await navigator.clipboard.writeText(t); if (this.clipPending === t) this.clipPending = null; } catch {}
+  }
 
   draw(src, w, h, pts) {
     if (this.canvas.width !== w || this.canvas.height !== h) {
@@ -192,6 +267,34 @@ class Session {
     if (down) this.held.add(code); else this.held.delete(code);
     this.ev(EV.KEY, (d) => { d.setUint16(0, code); d.setUint8(2, down ? 1 : 0); }, 3);
   }
+  tap(code) { this.key(code, true); this.key(code, false); }
+  // syncCaps presses Caps Lock on the host when the local state changed.
+  syncCaps(e) {
+    const on = e.getModifierState('CapsLock');
+    if (on !== (this.capsSent || false)) { this.capsSent = on; this.tap(58); }
+  }
+  // combo presses keys in order and releases them in reverse.
+  combo(codes) {
+    this.releaseAll();
+    codes.forEach((c) => this.key(c, true));
+    [...codes].reverse().forEach((c) => this.key(c, false));
+  }
+  // typeText sends text as characters (works with any host keyboard layout).
+  typeText(text) {
+    const enc = new TextEncoder();
+    let chunk = '';
+    const flush = () => {
+      if (!chunk) return;
+      const b = enc.encode(chunk);
+      this.ev(EV.TEXT, (d) => b.forEach((v, i) => d.setUint8(i, v)), b.length);
+      chunk = '';
+    };
+    for (const ch of text.replace(/\0/g, '')) {
+      if (enc.encode(chunk + ch).length > 250) flush();
+      chunk += ch;
+    }
+    flush();
+  }
   button(btn, down) {
     if (down) this.btns.add(btn); else this.btns.delete(btn);
     this.ev(EV.BTN, (d) => { d.setUint8(0, btn); d.setUint8(1, down ? 1 : 0); }, 2);
@@ -216,14 +319,16 @@ class Session {
     let lastMove = 0;
 
     on(window, 'keydown', (e) => {
-      if (pinDialog.isOpen()) return;
+      if (modalOpen()) return;
       if (e.ctrlKey && e.altKey && e.shiftKey && this.hotkey(e.code)) { e.preventDefault(); return; }
       const code = KEYMAP[e.code];
+      if (code === 58 && MAC_CLIENT) { e.preventDefault(); this.syncCaps(e); return; }
       if (code) { e.preventDefault(); if (!e.repeat || this.held.has(code)) this.key(code, true); }
     });
     on(window, 'keyup', (e) => {
-      if (pinDialog.isOpen()) return;
+      if (modalOpen()) return;
       const code = KEYMAP[e.code];
+      if (code === 58 && MAC_CLIENT) { e.preventDefault(); this.syncCaps(e); return; }
       if (code) { e.preventDefault(); if (this.held.has(code)) this.key(code, false); }
     });
     on(window, 'blur', () => this.releaseAll());
@@ -283,6 +388,16 @@ class Session {
     $('#btnStats').onclick = () => this.toggleStats();
     $('#btnFull').onclick = () => this.toggleFullscreen();
     $('#btnMouse').onclick = () => this.toggleMouse();
+    $('#btnKeys').onclick = (e) => { e.stopPropagation(); toggleKeysMenu(); };
+    on(window, 'mousedown', (e) => { if (!$('#keysMenu').contains(e.target) && e.target !== $('#btnKeys')) toggleKeysMenu(false); });
+    $('#btnFiles').onclick = () => { this.releaseAll(); fileBrowser.open(this); };
+    // Drop files on the picture: upload to the host's Downloads folder.
+    on(c, 'dragover', (e) => { if (this.features?.has('files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+    on(c, 'drop', (e) => {
+      e.preventDefault();
+      if (this.features?.has('files') && e.dataTransfer.files.length) uploadFiles(this.host, '', [...e.dataTransfer.files]);
+    });
+    $('#btnClip').onclick = async () => { await this.pushClipboard(true); this.flushClipboard(); c.focus(); };
     let barTimer;
     on(window, 'mousemove', (e) => {
       if (document.pointerLockElement) return;
@@ -353,9 +468,12 @@ class Session {
     this.cleanup.forEach((f) => f());
     clearInterval(this.padTimer);
     clearInterval(this.statsTimer);
+    clearInterval(this.clipTimer);
     this.video.close();
     this.audio?.close();
     pinDialog.close();
+    fileBrowser.close();
+    toggleKeysMenu(false);
     if (document.pointerLockElement) document.exitPointerLock();
     if (document.fullscreenElement) document.exitFullscreen();
     $('#stream').hidden = true;
@@ -395,6 +513,7 @@ class H264Player {
     this.dec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: pts, data }));
   }
   close() { if (this.dec && this.dec.state !== 'closed') this.dec.close(); }
+  reset() { this.close(); this.dec = null; this.codec = ''; this.waitKey = true; }
 }
 
 // avc1.PPCCLL from the SPS NAL in an Annex B keyframe.
@@ -421,6 +540,7 @@ class JPEGPlayer {
       .finally(() => this.busy--);
   }
   close() {}
+  reset() {}
 }
 
 // ---------- audio ----------
@@ -457,6 +577,180 @@ class AudioPlayer {
   close() { try { this.dec.close(); } catch {} this.ctx.close(); }
 }
 
+// ---------- toast ----------
+let toastTimer;
+function toast(msg, ms = 2500) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), ms);
+}
+
+// ---------- shortcut menu ----------
+// evdev codes
+const K = { CTRL: 29, ALT: 56, SHIFT: 42, META: 125, TAB: 15, ESC: 1, F4: 62, SPACE: 57, UP: 103,
+  D: 32, E: 18, R: 19, S: 31, T: 20, Q: 16, W: 17, N3: 4, N4: 5, PRINT: 99 };
+const SHORTCUTS = {
+  windows: [
+    ['开始菜单', 'Win', [K.META]], ['切换窗口', 'Alt+Tab', [K.ALT, K.TAB]], ['任务视图', 'Win+Tab', [K.META, K.TAB]],
+    ['显示桌面', 'Win+D', [K.META, K.D]], ['文件资源管理器', 'Win+E', [K.META, K.E]], ['运行', 'Win+R', [K.META, K.R]],
+    ['任务管理器', 'Ctrl+Shift+Esc', [K.CTRL, K.SHIFT, K.ESC]], ['关闭窗口', 'Alt+F4', [K.ALT, K.F4]],
+    ['截图', 'Win+Shift+S', [K.META, K.SHIFT, K.S]],
+  ],
+  darwin: [
+    ['聚焦搜索', '⌘ 空格', [K.META, K.SPACE]], ['切换应用', '⌘ Tab', [K.META, K.TAB]], ['调度中心', '⌃ ↑', [K.CTRL, K.UP]],
+    ['关闭窗口', '⌘ W', [K.META, K.W]], ['退出应用', '⌘ Q', [K.META, K.Q]], ['强制退出', '⌥ ⌘ Esc', [K.META, K.ALT, K.ESC]],
+    ['截取全屏', '⇧ ⌘ 3', [K.META, K.SHIFT, K.N3]], ['截取区域', '⇧ ⌘ 4', [K.META, K.SHIFT, K.N4]],
+  ],
+  linux: [
+    ['活动 / 开始', 'Super', [K.META]], ['切换窗口', 'Alt+Tab', [K.ALT, K.TAB]], ['关闭窗口', 'Alt+F4', [K.ALT, K.F4]],
+    ['终端', 'Ctrl+Alt+T', [K.CTRL, K.ALT, K.T]], ['截图', 'PrtSc', [K.PRINT]],
+  ],
+};
+function buildKeysMenu(s, os, canLock, canType) {
+  const items = (SHORTCUTS[os] || SHORTCUTS.windows).map(([label, keys, codes]) => {
+    const b = document.createElement('button');
+    b.innerHTML = `<span>${esc(label)}</span><kbd>${esc(keys)}</kbd>`;
+    b.onclick = () => { s.combo(codes); toggleKeysMenu(false); s.canvas.focus(); };
+    return b;
+  });
+  if (canLock) {
+    const b = document.createElement('button');
+    b.innerHTML = '<span>锁定主机屏幕</span><kbd>🔒</kbd>';
+    b.onclick = () => {
+      toggleKeysMenu(false);
+      // Unlocking needs the login screen, which a host running as a normal
+      // user cannot see or control on Windows.
+      const warn = os === 'windows'
+        ? '锁定后无法远程解锁：Windows 的登录界面只有以系统服务运行的程序才能看到和操作。确定锁定吗？'
+        : '锁定后可能无法远程解锁（取决于主机系统能否在锁屏时抓屏和输入）。确定锁定吗？';
+      if (!confirm(warn)) { s.canvas.focus(); return; }
+      s.send({ type: 'action', action: 'lock' });
+      toast('已请求锁定主机屏幕');
+    };
+    items.push(b);
+  }
+  if (canType) items.push(typeTextButton(s));
+  $('#keysMenu').replaceChildren(...items);
+  $('#btnKeys').hidden = false;
+}
+function typeTextButton(s) {
+  const t = document.createElement('button');
+  t.innerHTML = '<span>输入文本…</span><kbd>Aa</kbd>';
+  t.onclick = () => {
+    toggleKeysMenu(false);
+    s.releaseAll();
+    const text = prompt('要在主机上输入的文字（按字符发送，不受主机键盘布局和输入法影响）：');
+    if (text) s.typeText(text);
+    s.canvas.focus();
+  };
+  return t;
+}
+function toggleKeysMenu(show) {
+  const m = $('#keysMenu');
+  m.hidden = show === undefined ? !m.hidden : !show;
+  $('#bar').classList.toggle('pinned', !m.hidden);
+}
+
+// ---------- files ----------
+const modalOpen = () => pinDialog.isOpen() || fileBrowser.isOpen();
+const fmtSize = (n) => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + ' GB' : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + ' MB'
+  : n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B';
+const qs = (o) => new URLSearchParams(o).toString();
+
+let uploading = Promise.resolve();
+// uploadFiles sends files one after another to a host directory ('' = the
+// host's Downloads folder), showing progress.
+function uploadFiles(host, dir, list) {
+  for (const f of list) {
+    uploading = uploading.then(() => new Promise((done) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/files/put?' + qs({ host, path: dir, name: f.name }));
+      xhr.setRequestHeader('X-Remote-Token', apiToken);
+      const show = (msg) => { toast(msg, 4000); fileBrowser.status(msg); };
+      xhr.upload.onprogress = (e) => show(`上传 ${f.name}：${Math.floor((e.loaded / (e.total || 1)) * 100)}%`);
+      xhr.onload = () => {
+        let r = {};
+        try { r = JSON.parse(xhr.responseText); } catch {}
+        show(xhr.status === 200 ? `已上传到主机：${r.path}` : `上传 ${f.name} 失败：${r.error || xhr.statusText}`);
+        if (xhr.status === 200) fileBrowser.refresh();
+        done();
+      };
+      xhr.onerror = () => { show(`上传 ${f.name} 失败`); done(); };
+      xhr.send(f);
+    }));
+  }
+}
+
+const fileBrowser = {
+  sess: null, cur: null,
+  isOpen() { return $('#filesDialog').open; },
+  open(s) {
+    if (this.sess !== s) { this.cur = null; $('#filesList').replaceChildren(); }
+    this.sess = s;
+    $('#filesDialog').showModal();
+    if (!this.cur) this.load('', '');
+  },
+  close() { if (this.isOpen()) $('#filesDialog').close(); this.sess?.canvas.focus(); },
+  status(msg) { $('#filesStatus').textContent = msg; },
+  refresh() { if (this.cur && this.isOpen()) this.load(this.cur.path, ''); },
+  async load(path, name) {
+    if (!this.sess) return;
+    this.status('正在读取…');
+    try {
+      const r = await fetch('/api/files/list?' + qs({ host: this.sess.host, path, name }), { headers: { 'X-Remote-Token': apiToken } });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || r.statusText);
+      this.cur = d;
+      this.render(d);
+      this.status(`${d.entries.length} 项 · 拖拽文件到这里或画面上即可上传`);
+    } catch (e) {
+      this.status('无法打开：' + e.message);
+    }
+  },
+  render(d) {
+    const shown = d.path === '/' && d.parent === '' && d.entries.some((e) => /^[A-Z]:\\$/.test(e.name)) ? '此电脑' : d.path;
+    // An LTR span inside the RTL box: long paths are cut on the left, the
+    // current folder stays visible, and slashes keep their place.
+    $('#filesPath').innerHTML = `<span dir="ltr">${esc(shown)}</span>`;
+    $('#filesPath').title = shown;
+    $('#filesUp').disabled = !d.parent;
+    const rows = d.entries.map((e) => {
+      const row = document.createElement(e.dir ? 'button' : 'a');
+      row.className = 'frow';
+      const when = e.mtime ? new Date(e.mtime * 1000).toLocaleString() : '';
+      row.innerHTML = `<span class="ficon">${e.dir ? '📁' : '📄'}</span><span class="fname">${esc(e.name)}</span>
+        <span class="fsize">${e.dir ? '' : fmtSize(e.size)}</span><span class="fdate">${esc(when)}</span>`;
+      if (e.dir) row.onclick = () => this.load(d.path, e.name);
+      else {
+        row.href = '/api/files/get?' + qs({ host: this.sess.host, path: d.path, name: e.name, token: apiToken });
+        row.download = e.name;
+        row.title = '下载到本机';
+      }
+      return row;
+    });
+    $('#filesList').replaceChildren(...rows);
+    $('#filesList').scrollTop = 0;
+  },
+};
+$('#filesUp').onclick = () => fileBrowser.cur?.parent && fileBrowser.load(fileBrowser.cur.parent, '');
+$('#filesHome').onclick = () => fileBrowser.load('', '');
+$('#filesClose').onclick = () => fileBrowser.close();
+$('#filesUpload').onclick = () => $('#filesInput').click();
+$('#filesInput').onchange = (e) => {
+  const dir = fileBrowser.cur?.path === '/' ? '' : fileBrowser.cur?.path || '';
+  uploadFiles(fileBrowser.sess.host, dir, [...e.target.files]);
+  e.target.value = '';
+};
+$('#filesDialog').addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+$('#filesDialog').addEventListener('drop', (e) => {
+  e.preventDefault();
+  const dir = fileBrowser.cur?.path === '/' ? '' : fileBrowser.cur?.path || '';
+  if (e.dataTransfer.files.length && fileBrowser.sess) uploadFiles(fileBrowser.sess.host, dir, [...e.dataTransfer.files]);
+});
+$('#filesDialog').addEventListener('close', () => fileBrowser.sess?.canvas.focus());
+
 // ---------- pairing dialog ----------
 const pinDialog = {
   sess: null,
@@ -477,7 +771,7 @@ $('#pinForm').onsubmit = (e) => {
   e.preventDefault();
   pinDialog.sess?.send({ type: 'pin', pin: $('#pin').value });
 };
-$('#pinNew').onclick = () => { pinDialog.sess?.send({ type: 'repin' }); $('#pinErr').textContent = '已请求新的 PIN，请看主机。'; };
+$('#pinNew').onclick = () => { pinDialog.sess?.send({ type: 'repin' }); $('#pinErr').textContent = '已请求 PIN，请看主机屏幕（30 秒内重复请求显示的是同一个 PIN）。'; };
 $('#pinCancel').onclick = () => { pinDialog.close(); pinDialog.sess?.stop(); };
 $('#pinDialog').addEventListener('cancel', (e) => { e.preventDefault(); pinDialog.sess?.stop(); pinDialog.close(); });
 

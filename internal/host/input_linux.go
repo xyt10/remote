@@ -146,14 +146,17 @@ func (d *uinputDev) close() {
 type linuxInjector struct {
 	logf func(string, ...any)
 
-	mu      sync.Mutex
-	kbd     *uinputDev // keyboard + relative mouse
-	abs     *uinputDev // absolute pointer (like a VM "tablet")
-	pads    [4]*uinputDev
-	lastAbs bool
-	held    heldTracker
-	warnPad bool
-	scroll  scrollAccum
+	mu       sync.Mutex
+	kbd      *uinputDev // keyboard + relative mouse
+	abs      *uinputDev // absolute pointer (like a VM "tablet")
+	pads     [4]*uinputDev
+	lastAbs  bool
+	held     heldTracker
+	btnDev   map[uint16]*uinputDev // device each held button went down on
+	disp     *display              // monitor the absolute pointer is aimed at (nil: whole screen)
+	warnPad  bool
+	warnText bool
+	scroll   scrollAccum
 }
 
 func newInjector(opts InjectorOptions) Injector {
@@ -165,7 +168,7 @@ func newInjector(opts InjectorOptions) Injector {
 	keys = append(keys, mouseButtons[:]...)
 	kbd, err := newUinput("Remote Keyboard/Mouse", busVirtual, 0x1209, 0x5201, keys, []uint16{relX, relY, relWheel, relHWheel}, nil)
 	if err != nil {
-		logf("host: input disabled: cannot use /dev/uinput (%v). Grant access, e.g. `sudo setfacl -m u:$USER:rw /dev/uinput`", err)
+		logf("host: input disabled: cannot use /dev/uinput (%v). Run `remote setup` once, or grant access with `sudo setfacl -m u:$USER:rw /dev/uinput`", err)
 		return nopInjector{logf}
 	}
 	abs, err := newUinput("Remote Absolute Pointer", busVirtual, 0x1209, 0x5202, mouseButtons[:], []uint16{relWheel, relHWheel},
@@ -173,7 +176,26 @@ func newInjector(opts InjectorOptions) Injector {
 	if err != nil {
 		logf("host: absolute pointer unavailable: %v", err)
 	}
-	return &linuxInjector{logf: logf, kbd: kbd, abs: abs, held: heldTracker{}}
+	return &linuxInjector{logf: logf, kbd: kbd, abs: abs, held: heldTracker{}, btnDev: map[uint16]*uinputDev{}}
+}
+
+func (l *linuxInjector) setDisplay(d *display) {
+	l.mu.Lock()
+	l.disp = d
+	l.mu.Unlock()
+}
+
+// absolute maps 0..65535 over the streamed monitor onto the absolute
+// device, which spans the whole X screen. Caller holds l.mu.
+func (l *linuxInjector) absolute(x, y int32) (int32, int32) {
+	d := l.disp
+	if d == nil || d.desk.Dx() < 2 || d.desk.Dy() < 2 {
+		return x, y
+	}
+	gx := int64(d.X) + int64(x)*int64(max(d.W-1, 0))/65535
+	gy := int64(d.Y) + int64(y)*int64(max(d.H-1, 0))/65535
+	return int32((gx - int64(d.desk.Min.X)) * 65535 / int64(d.desk.Dx()-1)),
+		int32((gy - int64(d.desk.Min.Y)) * 65535 / int64(d.desk.Dy()-1))
 }
 
 func (l *linuxInjector) pointer() *uinputDev {
@@ -201,14 +223,24 @@ func (l *linuxInjector) Inject(e *stream.InputEvent) {
 			return
 		}
 		l.lastAbs = true
-		l.abs.emit([3]int32{evAbs, absX, e.X}, [3]int32{evAbs, absY, e.Y})
+		x, y := l.absolute(e.X, e.Y)
+		l.abs.emit([3]int32{evAbs, absX, x}, [3]int32{evAbs, absY, y})
 	case stream.InputMouseBtn:
 		if int(e.Button) >= len(mouseButtons) {
 			return
 		}
 		code := mouseButtons[e.Button]
 		l.held.set(code, e.Down)
-		l.pointer().emit([3]int32{evKey, int32(code), b2i(e.Down)})
+		// Release on the device that saw the press, even if the pointer
+		// mode changed in between, or the button stays down there.
+		dev := l.pointer()
+		if e.Down {
+			l.btnDev[code] = dev
+		} else if d := l.btnDev[code]; d != nil {
+			dev = d
+			delete(l.btnDev, code)
+		}
+		dev.emit([3]int32{evKey, int32(code), b2i(e.Down)})
 	case stream.InputScroll:
 		sx, sy := l.scroll.add(e.X, e.Y, 120)
 		var ev [][3]int32
@@ -231,8 +263,17 @@ func (l *linuxInjector) Inject(e *stream.InputEvent) {
 	case stream.InputText:
 		if p, err := exec.LookPath("xdotool"); err == nil {
 			exec.Command(p, "type", "--delay", "0", "--", e.Text).Start()
+		} else if !l.warnText {
+			l.warnText = true
+			l.logf("host: typing text needs xdotool (e.g. sudo apt install xdotool)")
 		}
 	}
+}
+
+// canTypeText tells whether InputText events can be injected here.
+func canTypeText() bool {
+	_, err := exec.LookPath("xdotool")
+	return err == nil
 }
 
 var padButtons = []struct {
@@ -304,6 +345,7 @@ func (l *linuxInjector) ReleaseAll() {
 		}
 	}
 	clear(l.held)
+	clear(l.btnDev)
 	for i, p := range l.pads {
 		if p != nil {
 			p.close()

@@ -3,12 +3,19 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -51,6 +58,23 @@ func (r *recInjector) count() int {
 	return len(r.events)
 }
 
+// logf logs to the test until it ends. The mesh, host and client keep
+// running background goroutines for a moment after a test returns, and
+// t.Logf from them then would panic ("Log in goroutine after Test... has
+// completed").
+func logf(t *testing.T) func(string, ...any) {
+	var mu sync.Mutex
+	done := false
+	t.Cleanup(func() { mu.Lock(); done = true; mu.Unlock() })
+	return func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !done {
+			t.Logf(format, args...)
+		}
+	}
+}
+
 func freeAddr(t *testing.T) string {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -67,11 +91,11 @@ func setup(t *testing.T, ctx context.Context, forceRelay bool, loss float64) (*h
 
 // newClient starts another client node and returns its UI base URL.
 func newClient(t *testing.T, ctx context.Context, coordURL, name string) string {
-	cn, err := mesh.Start(ctx, mesh.Config{ControlURL: coordURL, AuthKey: "k", Name: name, StateDir: t.TempDir(), Logf: t.Logf})
+	cn, err := mesh.Start(ctx, mesh.Config{ControlURL: coordURL, AuthKey: "k", Name: name, StateDir: t.TempDir(), Logf: logf(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewServer(client.New(cn, t.Logf).Handler())
+	ts := httptest.NewServer(client.New(cn, logf(t)).Handler())
 	t.Cleanup(ts.Close)
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -85,10 +109,10 @@ func newClient(t *testing.T, ctx context.Context, coordURL, name string) string 
 	}
 }
 
-func setupWithCoord(t *testing.T, ctx context.Context, forceRelay bool, loss float64) (*host.Host, *recInjector, string, string) {
+func setupWithCoord(t *testing.T, ctx context.Context, forceRelay bool, loss float64, opts ...func(*host.Config)) (*host.Host, *recInjector, string, string) {
 	addr := freeAddr(t)
 	srv := coord.NewServer("k", "")
-	srv.Logf = t.Logf
+	srv.Logf = logf(t)
 	go srv.ListenAndServe(ctx, addr, "", "")
 	for i := 0; i < 100; i++ {
 		if c, err := net.Dial("tcp", addr); err == nil {
@@ -98,27 +122,33 @@ func setupWithCoord(t *testing.T, ctx context.Context, forceRelay bool, loss flo
 		time.Sleep(20 * time.Millisecond)
 	}
 	url := "http://" + addr
-	hn, err := mesh.Start(ctx, mesh.Config{ControlURL: url, AuthKey: "k", Name: "desk", StateDir: t.TempDir(), Host: true, ForceRelay: forceRelay, Logf: t.Logf})
+	hn, err := mesh.Start(ctx, mesh.Config{ControlURL: url, AuthKey: "k", Name: "desk", StateDir: t.TempDir(), Host: true, ForceRelay: forceRelay, Logf: logf(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	inj := &recInjector{}
-	h, err := host.New(hn, host.Config{
+	cfg := host.Config{
 		StateDir: t.TempDir(),
 		FFmpeg:   host.FFmpegConfig{Capture: "test", Encoder: "libx264", GOP: 2 * time.Second},
 		Audio:    "test",
 		Injector: inj,
-		Logf:     t.Logf,
-	})
+		Logf:     logf(t),
+		// Leave the machine's real clipboard alone (CI runners have one).
+		NoClipboard: true,
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	h, err := host.New(hn, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	go h.Serve(ctx)
-	cn, err := mesh.Start(ctx, mesh.Config{ControlURL: url, AuthKey: "k", Name: "laptop", StateDir: t.TempDir(), ForceRelay: forceRelay, DebugLoss: loss, Logf: t.Logf})
+	cn, err := mesh.Start(ctx, mesh.Config{ControlURL: url, AuthKey: "k", Name: "laptop", StateDir: t.TempDir(), ForceRelay: forceRelay, DebugLoss: loss, Logf: logf(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewServer(client.New(cn, t.Logf).Handler())
+	ts := httptest.NewServer(client.New(cn, logf(t)).Handler())
 	t.Cleanup(ts.Close)
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -365,5 +395,244 @@ func TestUnpairEndsSessionAndInputOwnership(t *testing.T) {
 	}
 	if inj.released() != 1 {
 		t.Fatalf("controlling client's input not released (%d)", inj.released())
+	}
+}
+
+// pairAndStream pairs (if asked) and reads until a few frames arrived; it
+// returns the JSON messages it saw.
+func pairAndStream(t *testing.T, h *host.Host, ws *websocket.Conn, send func(any)) (hello map[string]any, seen []map[string]any) {
+	t.Helper()
+	ws.SetReadDeadline(time.Now().Add(30 * time.Second))
+	frames := 0
+	for frames < 3 {
+		m, err := next(t, ws, &frames)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m != nil {
+			seen = append(seen, m)
+		}
+		switch m["type"] {
+		case "hello":
+			hello = m
+		case "pair_required":
+			deadline := time.Now().Add(5 * time.Second)
+			for len(h.PendingPINs()) == 0 && time.Now().Before(deadline) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			send(map[string]any{"type": "pin", "pin": h.PendingPINs()[0].PIN})
+		case "error", "pair_failed":
+			t.Fatalf("%v", m)
+		}
+	}
+	return hello, seen
+}
+
+type fakeClipboard struct {
+	mu   sync.Mutex
+	text string
+	seq  uint64
+}
+
+func (f *fakeClipboard) Seq() uint64 { f.mu.Lock(); defer f.mu.Unlock(); return f.seq }
+func (f *fakeClipboard) Read() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.text, nil
+}
+func (f *fakeClipboard) Write(s string) error { f.set(s); return nil }
+func (f *fakeClipboard) set(s string) {
+	f.mu.Lock()
+	f.text, f.seq = s, f.seq+1
+	f.mu.Unlock()
+}
+func (f *fakeClipboard) get() string { s, _ := f.Read(); return s }
+
+func TestClipboardSync(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cb := &fakeClipboard{seq: 1, text: "from host\r\nline 2"}
+	h, _, base, _ := setupWithCoord(t, ctx, false, 0, func(c *host.Config) { c.Clipboard, c.NoClipboard = cb, false })
+	ws, send := dialSession(t, base, "jpeg")
+	hello, seen := pairAndStream(t, h, ws, send)
+	if fs, _ := hello["features"].([]any); !slices.Contains(fs, any("clipboard")) {
+		t.Fatalf("hello features: %v", hello["features"])
+	}
+
+	waitClip := func(want string) {
+		t.Helper()
+		for i, m := range seen {
+			if m["type"] == "clipboard" {
+				seen = seen[i+1:]
+				if m["text"] != want {
+					t.Fatalf("clipboard = %q, want %q", m["text"], want)
+				}
+				return
+			}
+		}
+		seen = nil
+		frames := 0
+		ws.SetReadDeadline(time.Now().Add(10 * time.Second))
+		for {
+			m, err := next(t, ws, &frames)
+			if err != nil {
+				t.Fatalf("waiting for clipboard %q: %v", want, err)
+			}
+			if m["type"] == "clipboard" {
+				if m["text"] != want {
+					t.Fatalf("clipboard = %q, want %q", m["text"], want)
+				}
+				return
+			}
+		}
+	}
+	// The host's clipboard is sent when streaming starts, with LF newlines.
+	waitClip("from host\nline 2")
+
+	// Client -> host.
+	send(map[string]any{"type": "clipboard", "text": "from client ✓"})
+	deadline := time.Now().Add(5 * time.Second)
+	for cb.get() != "from client ✓" && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := cb.get(); got != "from client ✓" {
+		t.Fatalf("host clipboard = %q", got)
+	}
+
+	// Host -> client again; the client's own text must not echo back first.
+	cb.set("copied on host")
+	waitClip("copied on host")
+}
+
+func TestFileTransfer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	h, _, base, _ := setupWithCoord(t, ctx, false, 0, func(c *host.Config) { c.FilesDir = dir })
+
+	var peers struct{ Token string }
+	getJSON := func(u string, v any) int {
+		t.Helper()
+		req, _ := http.NewRequest("GET", u, nil)
+		req.Header.Set("X-Remote-Token", peers.Token)
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		json.NewDecoder(r.Body).Decode(v)
+		return r.StatusCode
+	}
+	getJSON(base+"/api/peers", &peers)
+	if peers.Token == "" {
+		t.Fatal("no token in /api/peers")
+	}
+
+	// Without the token, nothing.
+	if r, err := http.Get(base + "/api/files/list?host=desk"); err != nil || r.StatusCode != http.StatusForbidden {
+		t.Fatalf("list without token: %v %v", r.StatusCode, err)
+	}
+	// Not paired yet: the host refuses.
+	var res map[string]any
+	if code := getJSON(base+"/api/files/list?host=desk&path="+url.QueryEscape(dir), &res); code != http.StatusBadGateway {
+		t.Fatalf("unpaired list: %d %v", code, res)
+	}
+
+	ws, send := dialSession(t, base, "jpeg")
+	pairAndStream(t, h, ws, send)
+
+	data := bytes.Repeat([]byte("0123456789abcdef"), 300_000) // 4.8 MB
+	upload := func(name string) map[string]any {
+		t.Helper()
+		req, _ := http.NewRequest("POST", base+"/api/files/put?host=desk&name="+url.QueryEscape(name), bytes.NewReader(data))
+		req.Header.Set("X-Remote-Token", peers.Token)
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		var out map[string]any
+		json.NewDecoder(r.Body).Decode(&out)
+		if r.StatusCode != 200 {
+			t.Fatalf("upload: %d %v", r.StatusCode, out)
+		}
+		return out
+	}
+	up := upload("../evil/report.bin")
+	if want := filepath.Join(dir, "report.bin"); up["path"] != want {
+		t.Fatalf("uploaded to %v, want %v", up["path"], want)
+	}
+	up2 := upload("report.bin")
+	if want := filepath.Join(dir, "report (2).bin"); up2["path"] != want {
+		t.Fatalf("second upload to %v, want %v", up2["path"], want)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "report.bin")); !bytes.Equal(got, data) {
+		t.Fatalf("uploaded file differs (%d bytes)", len(got))
+	}
+
+	var list struct {
+		Path    string
+		Entries []stream.FileEntry
+	}
+	if code := getJSON(base+"/api/files/list?host=desk&path="+url.QueryEscape(dir), &list); code != 200 {
+		t.Fatalf("list: %d", code)
+	}
+	if list.Path != dir || len(list.Entries) != 2 || list.Entries[0].Name != "report (2).bin" || list.Entries[0].Size != int64(len(data)) {
+		t.Fatalf("list: %+v", list)
+	}
+
+	r, err := http.Get(base + "/api/files/get?host=desk&token=" + peers.Token + "&path=" + url.QueryEscape(dir) + "&name=report.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	if r.StatusCode != 200 || !bytes.Equal(got, data) {
+		t.Fatalf("download: %d, %d bytes", r.StatusCode, len(got))
+	}
+	if cd := r.Header.Get("Content-Disposition"); !strings.Contains(cd, "report.bin") {
+		t.Fatalf("Content-Disposition %q", cd)
+	}
+
+	// A page on another site cannot use the endpoints even with the token.
+	req, _ := http.NewRequest("GET", base+"/api/files/list?host=desk&token="+peers.Token, nil)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	if r, err := http.DefaultClient.Do(req); err != nil || r.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-site list: %v %v", r.StatusCode, err)
+	}
+}
+
+// Switching displays restarts the stream on the same connection; frames
+// must keep coming at once (frame ids continue, so the client does not drop
+// the new stream's frames as old ones).
+func TestRestartStreamMidSession(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	h, _, base, _ := setupWithCoord(t, ctx, false, 0)
+	ws, send := dialSession(t, base, "jpeg")
+	pairAndStream(t, h, ws, send)
+	frames := 0
+	ws.SetReadDeadline(time.Now().Add(20 * time.Second))
+	for frames < 45 { // ~3 s of the test pattern
+		if _, err := next(t, ws, &frames); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(map[string]any{"type": "display", "display": 1})
+	for {
+		m, err := next(t, ws, &frames)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m["type"] == "started" {
+			break
+		}
+	}
+	frames = 0
+	ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for frames < 5 {
+		if _, err := next(t, ws, &frames); err != nil {
+			t.Fatalf("restarted stream: %d frames in 2 s: %v", frames, err)
+		}
 	}
 }

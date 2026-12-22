@@ -33,11 +33,13 @@ type Msg struct {
 	Type string `json:"type"`
 
 	// hello
-	Name    string   `json:"name,omitempty"`
-	Version int      `json:"version,omitempty"`
-	Paired  bool     `json:"paired,omitempty"`
-	Screen  *Size    `json:"screen,omitempty"`
-	Codecs  []string `json:"codecs,omitempty"`
+	Name     string    `json:"name,omitempty"`
+	Version  int       `json:"version,omitempty"`
+	Paired   bool      `json:"paired,omitempty"`
+	Screen   *Size     `json:"screen,omitempty"`
+	Codecs   []string  `json:"codecs,omitempty"`
+	Displays []Display `json:"displays,omitempty"`
+	Features []string  `json:"features,omitempty"` // FeatureClipboard, ...
 
 	// pair_pin / pair_result
 	Proof string `json:"proof,omitempty"`
@@ -45,8 +47,21 @@ type Msg struct {
 	Error string `json:"error,omitempty"`
 
 	// start / started
-	Video *VideoParams `json:"video,omitempty"`
-	Audio bool         `json:"audio,omitempty"`
+	Video   *VideoParams `json:"video,omitempty"`
+	Audio   bool         `json:"audio,omitempty"`
+	Display int          `json:"display,omitempty"` // index into hello's Displays
+
+	// clipboard
+	Text string `json:"text,omitempty"`
+
+	// action
+	Action string `json:"action,omitempty"`
+
+	// file_list / file_get / file_put / file_result
+	Path    string      `json:"path,omitempty"`
+	Parent  string      `json:"parent,omitempty"` // file_result of file_list: "" at the top
+	Size    int64       `json:"size,omitempty"`
+	Entries []FileEntry `json:"entries,omitempty"`
 
 	// ping / pong (client clock, echoed back)
 	T int64 `json:"t,omitempty"`
@@ -57,6 +72,33 @@ type Size struct {
 	W int `json:"w"`
 	H int `json:"h"`
 }
+
+// Display is one monitor of the host: its position in the host's desktop
+// layout and its size in pixels (what capture delivers).
+type Display struct {
+	Name    string `json:"name"`
+	X       int    `json:"x"`
+	Y       int    `json:"y"`
+	W       int    `json:"w"`
+	H       int    `json:"h"`
+	Primary bool   `json:"primary,omitempty"`
+}
+
+// FileEntry is one item of a host directory listing.
+type FileEntry struct {
+	Name  string `json:"name"`
+	Dir   bool   `json:"dir,omitempty"`
+	Size  int64  `json:"size,omitempty"`
+	MTime int64  `json:"mtime,omitempty"` // unix seconds
+}
+
+// Optional host features, announced in hello.
+const (
+	FeatureClipboard = "clipboard"
+	FeatureFiles     = "files"
+	FeatureLock      = "lock"
+	FeatureText      = "text" // InputText events are typed on the host
+)
 
 // VideoParams are the stream settings the client asks for.
 type VideoParams struct {
@@ -81,7 +123,26 @@ const (
 	MsgPing       = "ping"
 	MsgPong       = "pong"
 	MsgError      = "error"
+	MsgClipboard  = "clipboard" // both ways: clipboard text changed
+	MsgAction     = "action"    // client: Action (ActionLock)
+
+	// File transfer runs on its own QUIC stream: the client opens it and
+	// sends one of these first, naming a directory (Path, "" = home or the
+	// uploads folder) and an entry in it (Text). file_put is followed by
+	// Size bytes of file data; file_get is answered with a file_result
+	// carrying Size, then the data; file_list with a file_result carrying
+	// Path, Parent and Entries.
+	MsgFileList   = "file_list"
+	MsgFileGet    = "file_get"
+	MsgFilePut    = "file_put"
+	MsgFileResult = "file_result"
 )
+
+// MaxClipboard is the largest clipboard text synced, in bytes.
+const MaxClipboard = 512 << 10
+
+// Actions.
+const ActionLock = "lock" // lock the host's screen
 
 // WriteMsg writes a length prefixed JSON message.
 func WriteMsg(w io.Writer, m *Msg) error {

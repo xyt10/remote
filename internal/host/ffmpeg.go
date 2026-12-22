@@ -67,11 +67,14 @@ type FFmpegConfig struct {
 	Encoder string        // ffmpeg H.264 encoder name, or "auto"
 	GOP     time.Duration // keyframe interval
 	Logf    func(string, ...any)
+
+	disp *display // monitor to capture (nil: default)
 }
 
-// captureArgs returns the ffmpeg input arguments for screen capture.
-// {fps} in a custom capture string is replaced by the frame rate.
-func captureArgs(ffmpeg, capture string, fps int) ([]string, error) {
+// captureArgs returns the ffmpeg input arguments for screen capture of a
+// monitor (nil: the default one). {fps} in a custom capture string is
+// replaced by the frame rate.
+func captureArgs(ffmpeg, capture string, fps int, d *display) ([]string, error) {
 	f := strconv.Itoa(fps)
 	switch capture {
 	case "", "auto":
@@ -81,11 +84,20 @@ func captureArgs(ffmpeg, capture string, fps int) ([]string, error) {
 			if display == "" {
 				display = ":0"
 			}
-			return []string{"-f", "x11grab", "-framerate", f, "-draw_mouse", "1", "-i", display}, nil
+			args := []string{"-f", "x11grab", "-framerate", f, "-draw_mouse", "1"}
+			if d != nil {
+				args = append(args, "-video_size", fmt.Sprintf("%dx%d", d.W, d.H))
+				display += fmt.Sprintf("+%d,%d", d.X, d.Y)
+			}
+			return append(args, "-i", display), nil
 		case "windows":
-			return windowsCapture(ffmpeg, f), nil
+			return windowsCapture(ffmpeg, f, d), nil
 		case "darwin":
-			return []string{"-f", "avfoundation", "-framerate", f, "-capture_cursor", "1", "-i", "Capture screen 0:none"}, nil
+			screen := 0
+			if d != nil {
+				screen = d.index
+			}
+			return []string{"-f", "avfoundation", "-framerate", f, "-capture_cursor", "1", "-i", fmt.Sprintf("Capture screen %d:none", screen)}, nil
 		}
 		return nil, fmt.Errorf("no default screen capture for %s, use -capture", runtime.GOOS)
 	case "test":
@@ -100,16 +112,24 @@ func captureArgs(ffmpeg, capture string, fps int) ([]string, error) {
 
 // windowsCapture prefers DXGI Desktop Duplication (ffmpeg's ddagrab, the
 // API Sunshine uses: fast, captures full screen games) and falls back to
-// GDI. Both capture the primary monitor, which is what absolute pointer
-// coordinates are mapped onto.
-func windowsCapture(ffmpeg, fps string) []string {
-	if hasFilter(ffmpeg, "ddagrab") {
-		return []string{"-f", "lavfi", "-i", "ddagrab=output_idx=0:draw_mouse=1:framerate=" + fps + ",hwdownload,format=bgra"}
+// GDI. ddagrab only reaches the outputs of the first graphics adapter;
+// monitors on another one are captured with GDI.
+func windowsCapture(ffmpeg, fps string, d *display) []string {
+	if (d == nil || d.adapter == 0) && hasFilter(ffmpeg, "ddagrab") {
+		idx := 0
+		if d != nil {
+			idx = d.index
+		}
+		return []string{"-f", "lavfi", "-i", fmt.Sprintf("ddagrab=output_idx=%d:draw_mouse=1:framerate=%s,hwdownload,format=bgra", idx, fps)}
 	}
+	x, y := 0, 0
 	w, h := screenSize()
+	if d != nil {
+		x, y, w, h = d.X, d.Y, d.W, d.H
+	}
 	args := []string{"-f", "gdigrab", "-framerate", fps, "-draw_mouse", "1"}
 	if w > 0 && h > 0 {
-		args = append(args, "-offset_x", "0", "-offset_y", "0", "-video_size", fmt.Sprintf("%dx%d", w, h))
+		args = append(args, "-offset_x", strconv.Itoa(x), "-offset_y", strconv.Itoa(y), "-video_size", fmt.Sprintf("%dx%d", w, h))
 	}
 	return append(args, "-i", "desktop")
 }
@@ -250,7 +270,7 @@ func startFFmpegJPEG(cfg FFmpegConfig, p stream.VideoParams) (*ffmpegVideo, erro
 }
 
 func newFFmpegVideo(cfg FFmpegConfig, p stream.VideoParams, mjpeg bool) (*ffmpegVideo, error) {
-	if _, err := captureArgs(cfg.Path, cfg.Capture, p.FPS); err != nil {
+	if _, err := captureArgs(cfg.Path, cfg.Capture, p.FPS, cfg.disp); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -300,7 +320,7 @@ func (v *ffmpegVideo) RequestKeyframe() {
 }
 
 func (v *ffmpegVideo) args() []string {
-	in, _ := captureArgs(v.cfg.Path, v.cfg.Capture, v.params.FPS)
+	in, _ := captureArgs(v.cfg.Path, v.cfg.Capture, v.params.FPS, v.cfg.disp)
 	if v.mjpeg {
 		// ffmpeg's JPEG quality scale: 2 (best) .. 31 (worst).
 		q := 2 + (100-v.params.Quality)*29/99

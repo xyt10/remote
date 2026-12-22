@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,7 +16,7 @@ const testALPN = "remote-test"
 func startCoord(t *testing.T, ctx context.Context) string {
 	t.Helper()
 	srv := coord.NewServer("secret", "")
-	srv.Logf = t.Logf
+	srv.Logf = testLogf(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +36,7 @@ func startCoord(t *testing.T, ctx context.Context) string {
 
 func startNode(t *testing.T, ctx context.Context, url, name string, forceRelay bool) *Node {
 	t.Helper()
-	n, err := Start(ctx, Config{ControlURL: url, AuthKey: "secret", Name: name, StateDir: t.TempDir(), ForceRelay: forceRelay, Logf: t.Logf})
+	n, err := Start(ctx, Config{ControlURL: url, AuthKey: "secret", Name: name, StateDir: t.TempDir(), ForceRelay: forceRelay, Logf: testLogf(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,3 +127,18 @@ func runEcho(t *testing.T, forceRelay bool) {
 
 func TestDirect(t *testing.T) { runEcho(t, false) }
 func TestRelay(t *testing.T)  { runEcho(t, true) }
+
+// testLogf logs to the test until it ends; background goroutines that log
+// after the test returned would otherwise panic.
+func testLogf(t *testing.T) func(string, ...any) {
+	var mu sync.Mutex
+	done := false
+	t.Cleanup(func() { mu.Lock(); done = true; mu.Unlock() })
+	return func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !done {
+			t.Logf(format, args...)
+		}
+	}
+}

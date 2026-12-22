@@ -73,6 +73,13 @@ func runInstall(args []string) error {
 		return err
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
+	if role == "host" {
+		// Drivers need someone at the machine to approve them; this is the
+		// moment. A missing one only disables that feature.
+		if err := runSetup(nil); err != nil {
+			fmt.Println("（继续设置自启；以后可以再运行 remote setup）")
+		}
+	}
 	switch runtime.GOOS {
 	case "linux":
 		return installSystemd(role, exe, rest)
@@ -124,7 +131,7 @@ func validateFlags(role string, args []string) error {
 
 func run(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }
 

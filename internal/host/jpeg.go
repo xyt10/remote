@@ -32,7 +32,20 @@ type jpegVideo struct {
 	err    error
 }
 
-func startJPEGVideo(p stream.VideoParams, test bool, logf func(string, ...any)) *jpegVideo {
+// captureRect is the part of the desktop the JPEG codec grabs: a monitor,
+// or by default the primary one (Windows) or the whole X screen (Linux,
+// matching the absolute pointer).
+func captureRect(d *display) (image.Rectangle, bool) {
+	if d != nil {
+		return image.Rect(d.X, d.Y, d.X+d.W, d.Y+d.H), true
+	}
+	if ds := listDisplays(); !defaultIsPrimary && len(ds) > 0 {
+		return ds[0].desk, true
+	}
+	return image.Rectangle{}, false
+}
+
+func startJPEGVideo(p stream.VideoParams, test bool, d *display, logf func(string, ...any)) *jpegVideo {
 	ctx, cancel := context.WithCancel(context.Background())
 	v := &jpegVideo{out: make(chan *encodedFrame, 2), cancel: cancel}
 	fps := p.FPS
@@ -59,7 +72,13 @@ func startJPEGVideo(p stream.VideoParams, test bool, logf func(string, ...any)) 
 			if test {
 				img = testPattern(n, 1280, 720)
 			} else {
-				shot, err := screenshot.CaptureDisplay(0)
+				var shot *image.RGBA
+				var err error
+				if r, ok := captureRect(d); ok {
+					shot, err = screenshot.CaptureRect(r)
+				} else {
+					shot, err = screenshot.CaptureDisplay(0)
+				}
 				if err != nil {
 					v.mu.Lock()
 					v.err = err

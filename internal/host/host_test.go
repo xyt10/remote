@@ -9,6 +9,9 @@ import (
 	"image/jpeg"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -123,7 +126,7 @@ func needFFmpeg(t *testing.T) string {
 // The ffmpeg JPEG source (macOS's JPEG codec) delivers decodable images.
 func TestFFmpegJPEG(t *testing.T) {
 	ff := needFFmpeg(t)
-	v, err := startFFmpegJPEG(FFmpegConfig{Path: ff, Capture: "test", Logf: t.Logf}, stream.VideoParams{Codec: "jpeg", Width: 640, Height: 360, FPS: 30})
+	v, err := startFFmpegJPEG(FFmpegConfig{Path: ff, Capture: "test", Logf: testLogf(t)}, stream.VideoParams{Codec: "jpeg", Width: 640, Height: 360, FPS: 30})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +158,7 @@ func TestKeyframeRequestWhileStarting(t *testing.T) {
 		t.Skip(err)
 	}
 	defer cmd.Process.Kill()
-	v := &ffmpegVideo{cfg: FFmpegConfig{Logf: t.Logf}, cmd: cmd}
+	v := &ffmpegVideo{cfg: FFmpegConfig{Logf: testLogf(t)}, cmd: cmd}
 	v.RequestKeyframe()
 	if v.restarting || !v.lastRestart.IsZero() {
 		t.Fatal("encoder restarted before its first frame")
@@ -197,7 +200,7 @@ func TestFrameGate(t *testing.T) {
 // When the sender falls behind, frames are dropped until a keyframe instead
 // of queueing up.
 func TestVideoDropsWhenBehind(t *testing.T) {
-	v := &ffmpegVideo{out: make(chan *encodedFrame, videoQueueLen), cfg: FFmpegConfig{Logf: t.Logf}}
+	v := &ffmpegVideo{out: make(chan *encodedFrame, videoQueueLen), cfg: FFmpegConfig{Logf: testLogf(t)}}
 	v.ctx, v.cancel = contextWithCancel()
 	defer v.cancel()
 	v.emit(&encodedFrame{key: true})
@@ -222,4 +225,110 @@ func TestVideoDropsWhenBehind(t *testing.T) {
 
 func contextWithCancel() (context.Context, context.CancelFunc) {
 	return context.WithCancel(context.Background())
+}
+
+func TestCleanName(t *testing.T) {
+	for in, want := range map[string]string{
+		"report.pdf":        "report.pdf",
+		`C:\Users\a\x.txt`:  "x.txt",
+		"../../etc/passwd":  "passwd",
+		`a<b>:c"d|e?f*.txt`: "a_b__c_d_e_f_.txt",
+		"name. ":            "name",
+		"..":                "",
+		"dir/":              "",
+		"":                  "",
+	} {
+		got, err := cleanName(in)
+		if want == "" {
+			if err == nil {
+				t.Errorf("cleanName(%q) = %q, want error", in, got)
+			}
+			continue
+		}
+		if err != nil || got != want {
+			t.Errorf("cleanName(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}
+
+func TestCaptureArgsDisplay(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("x11grab arguments")
+	}
+	t.Setenv("DISPLAY", ":1")
+	d := &display{Display: stream.Display{X: 1920, Y: 0, W: 2560, H: 1440}}
+	args, err := captureArgs("ffmpeg", "auto", 60, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(args, " ")
+	if want := "-f x11grab -framerate 60 -draw_mouse 1 -video_size 2560x1440 -i :1+1920,0"; got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	args, _ = captureArgs("ffmpeg", "auto", 30, nil)
+	if got := strings.Join(args, " "); got != "-f x11grab -framerate 30 -draw_mouse 1 -i :1" {
+		t.Fatalf("default: %s", got)
+	}
+}
+
+func TestPickDisplay(t *testing.T) {
+	ds := []display{
+		{Display: stream.Display{Name: "a", X: -1920, W: 1920, H: 1080}},
+		{Display: stream.Display{Name: "b", W: 2560, H: 1440, Primary: true}},
+	}
+	if d := pickDisplay(ds, 1); d == nil || d.Name != "a" {
+		t.Fatalf("pick 1: %+v", d)
+	}
+	if d := pickDisplay(ds, 3); defaultIsPrimary != (d != nil && d.Name == "b") {
+		t.Fatalf("pick of a missing display: %+v", d)
+	}
+	if d := pickDisplay(ds, 0); defaultIsPrimary != (d != nil && d.Name == "b") {
+		t.Fatalf("default: %+v", d)
+	}
+}
+
+// testLogf logs to the test until it ends; background goroutines that log
+// after the test returned would otherwise panic.
+func testLogf(t *testing.T) func(string, ...any) {
+	var mu sync.Mutex
+	done := false
+	t.Cleanup(func() { mu.Lock(); done = true; mu.Unlock() })
+	return func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !done {
+			t.Logf(format, args...)
+		}
+	}
+}
+
+// Uploads of the same name at the same moment must all be kept.
+func TestReservePathConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	const n = 20
+	paths := make(chan string, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p, err := reservePath(dir, "a.txt")
+			if err != nil {
+				t.Error(err)
+			}
+			paths <- p
+		}()
+	}
+	wg.Wait()
+	close(paths)
+	seen := map[string]bool{}
+	for p := range paths {
+		if seen[p] {
+			t.Fatalf("%s handed out twice", p)
+		}
+		seen[p] = true
+	}
+	if !seen[filepath.Join(dir, "a.txt")] || !seen[filepath.Join(dir, "a (20).txt")] {
+		t.Fatalf("names: %v", seen)
+	}
 }

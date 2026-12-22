@@ -17,6 +17,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 
+	"github.com/xyt10/remote/internal/bundle"
 	"github.com/xyt10/remote/internal/key"
 	"github.com/xyt10/remote/internal/mesh"
 	"github.com/xyt10/remote/internal/stream"
@@ -31,6 +32,12 @@ type Config struct {
 	MaxFPS     int
 	MaxKbps    int
 	NoInput    bool
+	// NoClipboard turns clipboard sync off; NoFiles turns file transfer off.
+	NoClipboard bool
+	NoFiles     bool
+	// FilesDir receives uploaded files (default: ~/Downloads).
+	FilesDir  string
+	Clipboard Clipboard // overrides the platform clipboard (tests)
 	// PointerRegion: see InjectorOptions.
 	PointerRegion string
 	Injector      Injector // overrides the platform injector (tests)
@@ -44,12 +51,17 @@ type Host struct {
 	pairing *Pairing
 	input   Injector
 	hasFF   bool
+	clip    Clipboard
+
+	clipMu   sync.Mutex
+	clipLast string // last text seen on or written to the host clipboard
 
 	mu         sync.Mutex
 	active     *session
 	conns      map[*quic.Conn]key.Public
 	inputOwner *quic.Conn   // connection whose input was injected last
 	status     atomic.Value // string
+	frameID    atomic.Uint32
 }
 
 // New creates a host on a running mesh node.
@@ -75,8 +87,8 @@ func New(node *mesh.Node, cfg Config) (*Host, error) {
 		return nil, err
 	}
 	h := &Host{cfg: cfg, node: node, pairing: p, conns: map[*quic.Conn]key.Public{}}
-	if cfg.FFmpeg.Path == "" {
-		cfg.FFmpeg.Path = "ffmpeg"
+	if cfg.FFmpeg.Path == "" || cfg.FFmpeg.Path == "auto" {
+		cfg.FFmpeg.Path = resolveFFmpeg(cfg.Logf)
 	}
 	if path, err := exec.LookPath(cfg.FFmpeg.Path); err == nil {
 		h.hasFF = true
@@ -95,11 +107,35 @@ func New(node *mesh.Node, cfg Config) (*Host, error) {
 	} else {
 		h.input = newInjector(InjectorOptions{Logf: cfg.Logf, PointerRegion: cfg.PointerRegion})
 	}
+	switch {
+	case cfg.NoClipboard:
+	case cfg.Clipboard != nil:
+		h.clip = cfg.Clipboard
+	default:
+		h.clip = newClipboard()
+		if h.clip == nil {
+			cfg.Logf("host: clipboard sync unavailable (Linux: install wl-clipboard, xclip or xsel)")
+		}
+	}
 	p.notify = func(pp *PendingPIN) {
 		cfg.Logf("host: ==== pairing request from %q: PIN %s (valid 2 minutes) ====", pp.Name, pp.PIN)
 	}
 	h.status.Store("idle")
 	return h, nil
+}
+
+// resolveFFmpeg picks the ffmpeg this build carries, or the one on PATH.
+func resolveFFmpeg(logf func(string, ...any)) string {
+	p, err := bundle.Path(bundle.FFmpeg)
+	if err == nil {
+		f, _ := bundle.Info(bundle.FFmpeg)
+		logf("host: using the bundled ffmpeg (%s)", f.Version)
+		return p
+	}
+	if !errors.Is(err, bundle.ErrNotBundled) {
+		logf("host: bundled ffmpeg unavailable: %v", err)
+	}
+	return "ffmpeg"
 }
 
 // PendingPINs lists PINs waiting to be entered on a client.
@@ -154,6 +190,23 @@ func (h *Host) Serve(ctx context.Context) error {
 	}
 }
 
+func (h *Host) features() []string {
+	var f []string
+	if h.clip != nil {
+		f = append(f, stream.FeatureClipboard)
+	}
+	if !h.cfg.NoFiles {
+		f = append(f, stream.FeatureFiles)
+	}
+	if canLock {
+		f = append(f, stream.FeatureLock)
+	}
+	if !h.cfg.NoInput && canTypeText() {
+		f = append(f, stream.FeatureText)
+	}
+	return f
+}
+
 func (h *Host) codecs() []string {
 	if h.hasFF {
 		return []string{"h264", "jpeg"}
@@ -197,13 +250,40 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 	}
 	ctrl := &ctrlWriter{s: s}
 	hello, err := stream.ReadMsg(s)
-	if err != nil || hello.Type != stream.MsgHello {
+	if err != nil {
+		return
+	}
+	switch hello.Type {
+	case stream.MsgHello:
+	case stream.MsgFileList, stream.MsgFileGet, stream.MsgFilePut:
+		if !h.pairing.IsPaired(peer) {
+			s.CancelRead(0)
+			fileErr(s, errors.New("not paired: connect to this host once to pair"))
+			s.Close()
+			select {
+			case <-c.Context().Done():
+			case <-time.After(10 * time.Second):
+			}
+			return
+		}
+		h.serveFile(s, name, hello)
+		// Closing the connection now would drop data still in flight: the
+		// client hangs up once it has everything.
+		select {
+		case <-c.Context().Done():
+		case <-time.After(2 * time.Minute):
+		}
+		return
+	default:
 		return
 	}
 	h.cfg.Logf("host: %s (%s) connected, path %+v", name, peer.Short(), h.node.Path(peer))
-	reply := &stream.Msg{Type: stream.MsgHello, Name: h.node.Self().Name, Version: stream.Version, Paired: h.pairing.IsPaired(peer), Codecs: h.codecs()}
+	reply := &stream.Msg{Type: stream.MsgHello, Name: h.node.Self().Name, Version: stream.Version, Paired: h.pairing.IsPaired(peer), Codecs: h.codecs(), Features: h.features()}
 	if w, hh := screenSize(); w > 0 {
 		reply.Screen = &stream.Size{W: w, H: hh}
+	}
+	if c := h.cfg.FFmpeg.Capture; c == "" || c == "auto" {
+		reply.Displays = publicDisplays(listDisplays())
 	}
 	if err := ctrl.send(reply); err != nil {
 		return
@@ -270,6 +350,15 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 			}
 		case stream.MsgPing:
 			ctrl.send(&stream.Msg{Type: stream.MsgPong, T: m.T})
+		case stream.MsgClipboard:
+			// Only the client that is watching may change the clipboard.
+			if sess != nil && h.pairing.IsPaired(peer) {
+				h.setClipboard(m.Text)
+			}
+		case stream.MsgAction:
+			if sess != nil && h.pairing.IsPaired(peer) {
+				h.action(name, m.Action)
+			}
 		}
 	}
 }
@@ -330,6 +419,15 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 	p := *m.Video
 	p.FPS = min(max(p.FPS, 1), h.cfg.MaxFPS)
 	p.BitrateKbps = min(max(p.BitrateKbps, 500), h.cfg.MaxKbps)
+	// Which monitor: only the built-in capture can choose.
+	fc := h.cfg.FFmpeg
+	auto := fc.Capture == "" || fc.Capture == "auto"
+	if auto {
+		fc.disp = pickDisplay(listDisplays(), m.Display)
+	}
+	if ds, ok := h.input.(displaySetter); ok {
+		ds.setDisplay(fc.disp)
+	}
 	var video VideoSource
 	var err error
 	switch p.Codec {
@@ -337,13 +435,13 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 		if !h.hasFF {
 			return nil, errors.New("h264 needs ffmpeg on the host; use the jpeg codec")
 		}
-		video, err = startFFmpegVideo(h.cfg.FFmpeg, p)
+		video, err = startFFmpegVideo(fc, p)
 	case "jpeg":
-		switch test := h.cfg.FFmpeg.Capture == "test"; {
+		switch test := fc.Capture == "test"; {
 		case test || nativeScreenshot:
-			video = startJPEGVideo(p, test, h.cfg.Logf)
+			video = startJPEGVideo(p, test, fc.disp, h.cfg.Logf)
 		case h.hasFF:
-			video, err = startFFmpegJPEG(h.cfg.FFmpeg, p)
+			video, err = startFFmpegJPEG(fc, p)
 		default:
 			return nil, errors.New("screen capture on this host needs ffmpeg (macOS: brew install ffmpeg)")
 		}
@@ -378,6 +476,7 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 	h.status.Store(fmt.Sprintf("streaming to %s (%s %dfps %dkbps)", name, p.Codec, p.FPS, p.BitrateKbps))
 	h.cfg.Logf("host: streaming to %s: %+v audio=%v", name, p, audio != nil)
 	go h.sendVideo(ctx, s)
+	go h.watchClipboard(ctx, s)
 	if audio != nil {
 		go h.sendAudio(ctx, s)
 	}
@@ -408,7 +507,6 @@ func (h *Host) sendVideo(ctx context.Context, s *session) {
 	defer close(s.done)
 	pk := &stream.Packetizer{FECPercent: h.cfg.FECPercent}
 	var gate frameGate
-	var id uint32
 	for {
 		var f *encodedFrame
 		var ok bool
@@ -429,11 +527,13 @@ func (h *Host) sendVideo(ctx context.Context, s *session) {
 			}
 			continue
 		}
-		fr := &stream.Frame{ID: id, PTS: time.Now().UnixMicro(), Data: f.data}
+		// IDs continue across sessions: the client's reassembler drops ids
+		// below the ones it has seen, so a restarted stream (another
+		// display) must not start again at 0.
+		fr := &stream.Frame{ID: h.frameID.Add(1), PTS: time.Now().UnixMicro(), Data: f.data}
 		if f.key {
 			fr.Flags |= stream.FlagKeyframe
 		}
-		id++
 		pkts, err := pk.Packetize(fr)
 		if err != nil {
 			h.cfg.Logf("host: dropping frame: %v", err)
@@ -468,6 +568,16 @@ func (h *Host) sendAudio(ctx context.Context, s *session) {
 			}
 			s.conn.SendDatagram(stream.EncodeAudio(&stream.Frame{ID: id, PTS: time.Now().UnixMicro(), Data: pkt}))
 			id++
+		}
+	}
+}
+
+func (h *Host) action(from, a string) {
+	switch a {
+	case stream.ActionLock:
+		h.cfg.Logf("host: %s locked the screen", from)
+		if err := lockScreen(); err != nil {
+			h.cfg.Logf("host: lock screen: %v", err)
 		}
 	}
 }
