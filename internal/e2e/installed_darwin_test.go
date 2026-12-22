@@ -74,11 +74,13 @@ func secondHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(15 * time.Second) // the first sign-in of a user
-	exec.Command("sudo", "pkill", "-x", "Setup Assistant").Run()
 	out, err := exec.Command("sudo", "launchctl", "asuser", u.Uid, "sudo", "-u", "remotetest", "-H",
 		"/Users/Shared/remote-bin", "install", "host", "-as-user", "-encoder", "libx264", "-name", "second",
 		"-control", os.Getenv("REMOTE_CONTROL"), "-authkey", os.Getenv("REMOTE_AUTHKEY")).CombinedOutput()
 	t.Logf("install: %v %s", err, out)
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func testGamepad(*testing.T, func(any)) {}

@@ -56,6 +56,14 @@ else
   # It is that of another user, though, who signs in later. The sign-in
   # screen asks for name and password instead of showing pictures to click.
   sudo sysadminctl -addUser remotetest -fullName "Remote Test" -password "$pw" 2>&1 | grep -v -- ---
+  # No questions about iCloud, Siri and so on at the first sign-in.
+  sudo createhomedir -c -u remotetest
+  sudo -u remotetest -H touch /Users/remotetest/.skipbuddy
+  for k in DidSeeCloudSetup DidSeeSiriSetup DidSeePrivacy DidSeeAppearanceSetup DidSeeScreenTime DidSeeTouchIDSetup DidSeeAccessibility DidSeeTermsOfAddress DidSeeIntelligence; do
+    sudo -u remotetest -H defaults write com.apple.SetupAssistant $k -bool true
+  done
+  sudo -u remotetest -H defaults write com.apple.SetupAssistant LastSeenCloudProductVersion "$(sw_vers -productVersion)"
+  sudo -u remotetest -H defaults write com.apple.SetupAssistant LastSeenBuddyBuildVersion "$(sw_vers -buildVersion)"
   sudo defaults write /Library/Preferences/com.apple.loginwindow SHOWFULLNAME -bool true
   sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true
   cp "$exe" /Users/Shared/remote-bin

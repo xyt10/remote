@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -123,7 +124,7 @@ func runUninstall(args []string) error {
 		run("systemctl", "--user", "daemon-reload")
 	case "darwin":
 		plist := launchAgentPath(role)
-		run("launchctl", "unload", "-w", plist)
+		exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d/com.remote.%s", os.Getuid(), role)).Run()
 		os.Remove(plist)
 		if role == "host" {
 			if err := uninstallLoginHost(); err != nil {
@@ -278,9 +279,8 @@ func installLaunchAgent(role, exe string, args []string, signIn bool) error {
 	if role == "host" && signIn {
 		addLoginHost(exe, args)
 	}
-	run("launchctl", "unload", path) // ignore: not loaded yet
-	if err := run("launchctl", "load", "-w", path); err != nil {
-		return fmt.Errorf("launchctl load: %w", err)
+	if err := loadLaunchAgent("com.remote."+role, path); err != nil {
+		return err
 	}
 	fmt.Println("已设为登录后自动运行:", path)
 	fmt.Println("日志:", logPath)
@@ -289,6 +289,28 @@ func installLaunchAgent(role, exe string, args []string, signIn bool) error {
 		fmt.Println("第一次连接时，配对 PIN 会弹在这台 Mac 的屏幕上，也可以在 http://127.0.0.1:47990 看到。")
 	}
 	return nil
+}
+
+// loadLaunchAgent starts the agent in the user's session on the screen, also
+// when this runs in another one (over SSH). Without such a session it starts
+// at the next login.
+func loadLaunchAgent(label, path string) error {
+	domain := fmt.Sprintf("gui/%d", os.Getuid())
+	exec.Command("launchctl", "bootout", domain+"/"+label).Run() // ignore: not loaded yet
+	exec.Command("launchctl", "enable", domain+"/"+label).Run()
+	var out []byte
+	var err error
+	for range 10 { // refused while the old one is still leaving
+		if out, err = exec.Command("launchctl", "bootstrap", domain, path).CombinedOutput(); err == nil {
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+	if exec.Command("launchctl", "print", domain).Run() != nil {
+		fmt.Println("你现在没有登录到这台 Mac 的桌面，下次登录后自动运行。")
+		return nil
+	}
+	return fmt.Errorf("launchctl bootstrap: %w: %s", err, bytes.TrimSpace(out))
 }
 
 // ---- Windows: scheduled task ----
