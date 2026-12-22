@@ -22,6 +22,10 @@ var (
 	procGetClassName  = pinUser32.NewProc("GetClassNameW")
 	procIsVisible     = pinUser32.NewProc("IsWindowVisible")
 	procIsIconic      = pinUser32.NewProc("IsIconic")
+	procGetWindowLong = pinUser32.NewProc("GetWindowLongW")
+	procGetForeground = pinUser32.NewProc("GetForegroundWindow")
+	procWindowThread  = pinUser32.NewProc("GetWindowThreadProcessId")
+	procAttachInput   = pinUser32.NewProc("AttachThreadInput")
 	procSetWindowPos  = pinUser32.NewProc("SetWindowPos")
 	procShowWindow    = pinUser32.NewProc("ShowWindow")
 
@@ -47,10 +51,26 @@ var (
 			if visible == 0 || iconic != 0 {
 				procShowWindow.Call(hwnd, showNoActivate)
 			}
-			// Windows does not put a background program's window on top just
-			// because it was created that way.
-			const topmost, noSize, noMove, noActivate = ^uintptr(0), 1, 2, 0x10
-			procSetWindowPos.Call(hwnd, topmost, 0, 0, 0, 0, noSize|noMove|noActivate)
+			// Windows quietly refuses to put a background program's window on
+			// top, unless it shares the input state of the one in front.
+			const (
+				exStyle, exTopmost         = ^uintptr(19), 8
+				topmost                    = ^uintptr(0)
+				noSize, noMove, noActivate = 1, 2, 0x10
+			)
+			if style, _, _ := procGetWindowLong.Call(hwnd, exStyle); style&exTopmost == 0 {
+				front, _, _ := procGetForeground.Call()
+				me := uintptr(windows.GetCurrentThreadId())
+				other, _, _ := procWindowThread.Call(front, 0)
+				attached := uintptr(0)
+				if other != 0 && other != me {
+					attached, _, _ = procAttachInput.Call(me, other, 1)
+				}
+				procSetWindowPos.Call(hwnd, topmost, 0, 0, 0, 0, noSize|noMove|noActivate)
+				if attached != 0 {
+					procAttachInput.Call(me, other, 0)
+				}
+			}
 			return 1
 		})
 		return windows.NewCallback(func(_, _, _, _ uintptr) uintptr {
