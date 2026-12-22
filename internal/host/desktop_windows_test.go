@@ -47,10 +47,19 @@ func playSound(t *testing.T, file string) func() {
 	return func() { cmd.Process.Kill(); cmd.Wait() }
 }
 
-func pinWindowVisible() bool {
+// pinWindowVisible: nothing covers the middle of the window.
+func pinWindowVisible(t *testing.T) bool {
 	title, _ := windows.UTF16PtrFromString(pinTitle)
 	h, _, _ := pinUser32.NewProc("FindWindowW").Call(0, uintptr(unsafe.Pointer(title)))
-	v, _, _ := procIsVisible.Call(h)
-	m, _, _ := procIsIconic.Call(h)
-	return h != 0 && v != 0 && m == 0
+	visible, _, _ := procIsVisible.Call(h)
+	iconic, _, _ := procIsIconic.Call(h)
+	var r struct{ l, t, r, b int32 }
+	pinUser32.NewProc("GetWindowRect").Call(h, uintptr(unsafe.Pointer(&r)))
+	x, y := (r.l+r.r)/2, (r.t+r.b)/2
+	at, _, _ := pinUser32.NewProc("WindowFromPoint").Call(uintptr(uint32(x)) | uintptr(uint32(y))<<32)
+	const root = 2
+	top, _, _ := pinUser32.NewProc("GetAncestor").Call(at, root)
+	style, _, _ := pinUser32.NewProc("GetWindowLongW").Call(h, ^uintptr(19)) // GWL_EXSTYLE
+	t.Logf("window %#x visible %d iconic %d at %v, extended style %#x, on top there: %#x", h, visible, iconic, r, uint32(style), top)
+	return h != 0 && visible != 0 && iconic == 0 && top == h
 }

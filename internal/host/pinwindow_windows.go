@@ -22,6 +22,7 @@ var (
 	procGetClassName  = pinUser32.NewProc("GetClassNameW")
 	procIsVisible     = pinUser32.NewProc("IsWindowVisible")
 	procIsIconic      = pinUser32.NewProc("IsIconic")
+	procSetWindowPos  = pinUser32.NewProc("SetWindowPos")
 	procShowWindow    = pinUser32.NewProc("ShowWindow")
 
 	// Callbacks cannot be freed, so there is one of each; they serve the
@@ -46,6 +47,10 @@ var (
 			if visible == 0 || iconic != 0 {
 				procShowWindow.Call(hwnd, showNoActivate)
 			}
+			// Windows does not put a background program's window on top just
+			// because it was created that way.
+			const topmost, noSize, noMove, noActivate = ^uintptr(0), 1, 2, 0x10
+			procSetWindowPos.Call(hwnd, topmost, 0, 0, 0, 0, noSize|noMove|noActivate)
 			return 1
 		})
 		return windows.NewCallback(func(_, _, _, _ uintptr) uintptr {
