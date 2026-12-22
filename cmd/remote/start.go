@@ -35,15 +35,57 @@ const (
 type starter struct {
 	ctx   context.Context
 	token string
+	use   pageUse
 
-	mu      sync.Mutex // one action at a time
-	client  bool       // the client runs in this process
-	clientE error
+	mu sync.Mutex // one action at a time
+}
+
+// pageUse knows whether any page is still open: open pages ask for news every
+// few seconds (every minute at worst, in the background), and a stream is
+// one long request.
+type pageUse struct {
+	mu     sync.Mutex
+	active int
+	last   time.Time
+}
+
+func (u *pageUse) watch(h http.Handler) http.Handler {
+	count := func(n int) {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		u.active += n
+		u.last = time.Now()
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count(1)
+		defer count(-1)
+		h.ServeHTTP(w, r)
+	})
+}
+
+func (u *pageUse) waitIdle(ctx context.Context, d time.Duration) {
+	start := time.Now()
+	t := time.NewTicker(d / 20)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		u.mu.Lock()
+		idle := u.active == 0 && time.Since(u.last) > d && time.Since(start) > d
+		u.mu.Unlock()
+		if idle {
+			return
+		}
+	}
 }
 
 func runStart(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("start", flag.ExitOnError)
 	open := fs.Bool("open", true, "自动打开浏览器")
+	idle := fs.Duration("idle", 0, "没有打开的网页多久以后自动退出（0：不退出）")
 	addr := fs.String("ui", "127.0.0.1:0", "本地网页地址")
 	fs.Parse(args)
 	ln, err := net.Listen("tcp", *addr)
@@ -52,9 +94,17 @@ func runStart(ctx context.Context, args []string) error {
 	}
 	buf := make([]byte, 16)
 	rand.Read(buf)
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	s := &starter{ctx: ctx, token: hex.EncodeToString(buf)}
-	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: s.use.watch(s.handler()), ReadHeaderTimeout: 10 * time.Second}
 	go func() { <-ctx.Done(); srv.Close() }()
+	if *idle > 0 {
+		go func() {
+			s.use.waitIdle(ctx, *idle)
+			stop()
+		}()
+	}
 	url := "http://" + ln.Addr().String() + "/#" + s.token
 	fmt.Println("在浏览器里继续设置：", url)
 	fmt.Println("用完可以关掉这个窗口；从这里打开的客户端也会一起关闭，已安装的主机不受影响。")
@@ -132,10 +182,10 @@ func (s *starter) handler() http.Handler {
 		defer s.mu.Unlock()
 		if !answers(r.Context(), clientUI) {
 			c := loadJoinConfig()
+			var o clientOpts
+			clientFlagSet(&o).Parse([]string{"-control", c.Control, "-authkey", c.AuthKey, "-ui", clientUI, "-open=false"})
 			failed := make(chan error, 1)
-			go func() {
-				failed <- runClient(s.ctx, []string{"-control", c.Control, "-authkey", c.AuthKey, "-ui", clientUI, "-open=false"})
-			}()
+			go func() { failed <- serveClient(s.ctx, &o, s.use.watch) }()
 			for i := 0; !answers(r.Context(), clientUI); i++ {
 				select {
 				case err := <-failed:

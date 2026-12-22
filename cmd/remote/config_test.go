@@ -1,8 +1,12 @@
 package main
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestJoinCode(t *testing.T) {
@@ -35,5 +39,26 @@ func TestCompleteArgs(t *testing.T) {
 	}
 	if got, want := completeArgs("host", []string{"-control=http://x:1#k"}), []string{"-control=http://x:1#k"}; !slices.Equal(got, want) {
 		t.Errorf("%q", got)
+	}
+}
+
+func TestIdle(t *testing.T) {
+	var u pageUse
+	release := make(chan bool)
+	h := u.watch(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	served := make(chan bool)
+	go func() { h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil)); close(served) }()
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	time.Sleep(20 * time.Millisecond)
+	u.waitIdle(ctx, 100*time.Millisecond)
+	if ctx.Err() == nil {
+		t.Fatal("gave up during a request")
+	}
+	release <- true
+	<-served
+	u.waitIdle(t.Context(), 100*time.Millisecond)
+	if u.active != 0 || time.Since(u.last) < 100*time.Millisecond {
+		t.Error("idle too early")
 	}
 }

@@ -129,3 +129,33 @@ jobs:
           name: remote-binaries
           path: dist/
           retention-days: 14
+
+  # Remote.app for the two kinds of Mac, started the way a double click does.
+  mac-app:
+    name: Remote.app
+    needs: cross
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-binaries
+          path: dist
+      - name: Pack
+        run: |
+          scripts/mac-app.sh dist/remote-darwin-arm64 Remote-mac-apple-silicon.zip
+          scripts/mac-app.sh dist/remote-darwin-amd64 Remote-mac-intel.zip
+      - name: Start it
+        run: |
+          mkdir try && ditto -x -k Remote-mac-apple-silicon.zip try
+          open -n try/Remote.app --args start -open=false -ui 127.0.0.1:47991 -idle 5s
+          for _ in $(seq 40); do curl -fs http://127.0.0.1:47991/ -o page.html && break; sleep 0.5; done
+          grep -q '<title>Remote</title>' page.html
+          sleep 12
+          if curl -fs http://127.0.0.1:47991/ -o /dev/null; then echo "still running"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-mac-app
+          path: Remote-mac-*.zip
+          retention-days: 14

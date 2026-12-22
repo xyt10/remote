@@ -56,8 +56,8 @@ const usage = `remote %s — 自托管远程桌面（组网 + 串流 + 客户端
 func main() {
 	os.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true")
 	log.SetFlags(log.Ltime)
-	if len(os.Args) < 2 && startedByClick() {
-		os.Args = append(os.Args, "start")
+	if len(os.Args) < 2 {
+		os.Args = append(os.Args, clickArgs()...)
 	}
 	if len(os.Args) < 2 {
 		fmt.Fprintf(os.Stderr, usage, version)
@@ -314,6 +314,11 @@ func runHost(ctx context.Context, args []string) error {
 func runClient(ctx context.Context, args []string) error {
 	var o clientOpts
 	clientFlagSet(&o).Parse(args)
+	return serveClient(ctx, &o, nil)
+}
+
+// serveClient runs the client; wrap, if set, gets to see its web requests.
+func serveClient(ctx context.Context, o *clientOpts, wrap func(http.Handler) http.Handler) error {
 	nf := &o.nf
 
 	node, err := nf.start(ctx, false)
@@ -326,7 +331,11 @@ func runClient(ctx context.Context, args []string) error {
 		return err
 	}
 	c := client.New(node, log.Printf)
-	srv := &http.Server{Handler: c.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	h := c.Handler()
+	if wrap != nil {
+		h = wrap(h)
+	}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	go func() { <-ctx.Done(); srv.Close() }()
 	url := "http://" + ln.Addr().String() + "/"
 	if o.connect != "" {

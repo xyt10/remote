@@ -4,6 +4,7 @@ package main
 
 import (
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -20,35 +21,10 @@ import (
 
 const appID = "io.github.xyt10.remote"
 
-const appInfo = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>CFBundleIdentifier</key>
-	<string>` + appID + `</string>
-	<key>CFBundleName</key>
-	<string>Remote</string>
-	<key>CFBundleDisplayName</key>
-	<string>Remote</string>
-	<key>CFBundleExecutable</key>
-	<string>remote</string>
-	<key>CFBundlePackageType</key>
-	<string>APPL</string>
-	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
-	<key>CFBundleVersion</key>
-	<string>1</string>
-	<key>LSUIElement</key>
-	<true/>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>把这台 Mac 播放的声音传给正在远程控制它的设备。</string>
-	<key>NSAudioCaptureUsageDescription</key>
-	<string>把这台 Mac 播放的声音传给正在远程控制它的设备。</string>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>和你的其他设备直接连接。</string>
-</dict>
-</plist>
-`
+// Info.plist, also used by scripts/mac-app.sh for the download.
+//
+//go:embed macapp/Info.plist
+var appInfo []byte
 
 func appPath() string {
 	home, _ := os.UserHomeDir()
@@ -115,7 +91,7 @@ func installApp(exe string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(tmp, "Contents", "Info.plist"), []byte(appInfo), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmp, "Contents", "Info.plist"), appInfo, 0o644); err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(filepath.Join(tmp, "Contents", "Resources", "source.sha256"), []byte(sum+"\n"), 0o644); err != nil {
