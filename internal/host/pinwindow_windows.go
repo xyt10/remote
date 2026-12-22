@@ -3,30 +3,62 @@
 package host
 
 import (
+	"context"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-var procWTSSendMessage = windows.NewLazySystemDLL("wtsapi32.dll").NewProc("WTSSendMessageW")
+var (
+	pinUser32         = windows.NewLazySystemDLL("user32.dll")
+	procMessageBox    = pinUser32.NewProc("MessageBoxW")
+	procSetTimer      = pinUser32.NewProc("SetTimer")
+	procKillTimer     = pinUser32.NewProc("KillTimer")
+	procEnumThreadWnd = pinUser32.NewProc("EnumThreadWindows")
+	procPostMessage   = pinUser32.NewProc("PostMessageW")
 
-// showPIN opens a message box in our session and returns when it is closed
-// or the PIN has expired. Windows itself shows it, so it also works for the
-// service and on top of a full screen program.
-func showPIN(name, pin string) {
-	var session uint32
-	if windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session) != nil {
-		return
-	}
-	title, _ := windows.UTF16FromString(pinTitle)
-	text, err := windows.UTF16FromString(pinText(name, pin))
+	// Callbacks cannot be freed, so there is one of each; they serve the
+	// one window that is open.
+	pinCtx   atomic.Pointer[context.Context]
+	pinTimer = sync.OnceValue(func() uintptr {
+		closeWindow := windows.NewCallback(func(hwnd, _ uintptr) uintptr {
+			const wmClose = 0x10
+			procPostMessage.Call(hwnd, wmClose, 0, 0)
+			return 1
+		})
+		return windows.NewCallback(func(_, _, _, _ uintptr) uintptr {
+			if ctx := pinCtx.Load(); ctx != nil && (*ctx).Err() != nil {
+				procEnumThreadWnd.Call(uintptr(windows.GetCurrentThreadId()), closeWindow, 0)
+			}
+			return 0
+		})
+	})
+)
+
+// showPIN opens a message box on the desktop that is showing, the lock
+// screen included for the service, and returns when it is closed or ctx
+// ends.
+func showPIN(ctx context.Context, name, pin string) {
+	title, _ := windows.UTF16PtrFromString(pinTitle)
+	text, err := windows.UTF16PtrFromString(pinText(name, pin))
 	if err != nil {
 		return
 	}
-	const iconInformation = 0x40
-	var answer uint32
-	procWTSSendMessage.Call(0, uintptr(session),
-		uintptr(unsafe.Pointer(&title[0])), uintptr(len(title)*2),
-		uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)*2),
-		iconInformation, 120, uintptr(unsafe.Pointer(&answer)), 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread() // for good: the thread ends with its desktop
+		var d desktopFollower
+		d.sync()
+		pinCtx.Store(&ctx)
+		// The message box runs the timer in its own loop.
+		id, _, _ := procSetTimer.Call(0, 0, 200, pinTimer())
+		const iconInformation, topmost = 0x40, 0x40000
+		procMessageBox.Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), iconInformation|topmost)
+		procKillTimer.Call(0, id)
+	}()
+	<-done
 }

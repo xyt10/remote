@@ -127,7 +127,7 @@ func New(node *mesh.Node, cfg Config) (*Host, error) {
 		if cfg.ShowPIN && h.pinShown.CompareAndSwap(false, true) {
 			go func() {
 				defer h.pinShown.Store(false)
-				showPIN(pp.Name, pp.PIN)
+				h.showPINs()
 			}()
 		}
 	}

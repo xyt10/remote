@@ -372,3 +372,26 @@ func TestDesktopAudio(t *testing.T) {
 		t.Error("the tone was not captured")
 	}
 }
+
+// The PIN window stays until the PIN is used, then goes away by itself.
+func TestDesktopPINWindow(t *testing.T) {
+	needDesktop(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { showPIN(ctx, "测试 laptop", "1234"); close(done) }()
+	select {
+	case <-done:
+		t.Fatal("the window closed at once")
+	case <-time.After(4 * time.Second):
+	}
+	if b := desktopShot(t); b != nil {
+		saveShot(t, "pin-window.jpg", b)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the window stays open")
+	}
+}
