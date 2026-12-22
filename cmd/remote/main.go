@@ -45,7 +45,7 @@ const usage = `remote %s — 自托管远程桌面（组网 + 串流 + 客户端
   remote client [flags]   在你手边的电脑上运行：浏览器里看画面、操作（类似 Moonlight）
   remote peers  [flags]   列出网络里的设备和连接路径
   remote setup            在被控电脑上运行一次：准备内置的 ffmpeg、安装需要的驱动（手柄、声音、键鼠权限）
-  remote install host|client [flags]   设为登录后自动运行（参数同上）
+  remote install host|client [flags]   设为自动运行（Windows 主机装成系统服务，开机即可用；参数同上）
   remote uninstall host|client         取消自动运行
   remote licenses         内置第三方程序的许可证和源码地址
   remote version

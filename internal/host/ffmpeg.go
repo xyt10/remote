@@ -417,6 +417,13 @@ func (v *ffmpegVideo) run() {
 		}
 		failures++
 		v.cfg.Logf("host: video encoder stopped: %v", err)
+		if !worked && failures >= 2 && !v.mjpeg && v.cfg.Encoder != "libx264" && !(v.usesDuplication() && strings.Contains(err.Error(), "ddagrab")) {
+			// A driver update, or all sessions of the graphics card taken.
+			v.cfg.Logf("host: the encoder %s does not work now, using libx264 instead", v.cfg.Encoder)
+			v.cfg.Encoder = "libx264"
+			failures = 0
+			continue
+		}
 		if !worked && failures >= 2 && v.usesDuplication() {
 			v.cfg.Logf("host: Desktop Duplication does not work here, capturing with GDI instead")
 			v.cfg.gdi = true
