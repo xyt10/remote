@@ -385,6 +385,9 @@ func TestDesktopPINWindow(t *testing.T) {
 		t.Fatal("the window closed at once")
 	case <-time.After(4 * time.Second):
 	}
+	if !pinWindowVisible() {
+		t.Error("the window cannot be seen")
+	}
 	if b := desktopShot(t); b != nil {
 		saveShot(t, "pin-window.jpg", b)
 	}

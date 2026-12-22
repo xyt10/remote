@@ -18,3 +18,5 @@ func openEditor(t *testing.T, ctx context.Context, file string) func() {
 
 func noSoundCard(error) bool                     { return false }
 func playSound(t *testing.T, file string) func() { return func() {} }
+
+func pinWindowVisible() bool { return true }

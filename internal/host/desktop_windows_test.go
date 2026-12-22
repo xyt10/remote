@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 func pointerSpace() (x, y, w, h float64) {
@@ -43,4 +45,11 @@ func playSound(t *testing.T, file string) func() {
 		t.Fatal(err)
 	}
 	return func() { cmd.Process.Kill(); cmd.Wait() }
+}
+
+func pinWindowVisible() bool {
+	title, _ := windows.UTF16PtrFromString(pinTitle)
+	h, _, _ := pinUser32.NewProc("FindWindowW").Call(0, uintptr(unsafe.Pointer(title)))
+	v, _, _ := procIsVisible.Call(h)
+	return h != 0 && v != 0
 }

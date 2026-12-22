@@ -70,3 +70,5 @@ func playSound(t *testing.T, file string) func() {
 	}
 	return func() { cmd.Process.Kill(); t.Logf("afplay: %v %s", cmd.Wait(), out.String()) }
 }
+
+func pinWindowVisible() bool { return true } // see the picture

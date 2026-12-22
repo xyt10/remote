@@ -19,20 +19,32 @@ var (
 	procKillTimer     = pinUser32.NewProc("KillTimer")
 	procEnumThreadWnd = pinUser32.NewProc("EnumThreadWindows")
 	procPostMessage   = pinUser32.NewProc("PostMessageW")
+	procGetClassName  = pinUser32.NewProc("GetClassNameW")
+	procIsVisible     = pinUser32.NewProc("IsWindowVisible")
+	procShowWindow    = pinUser32.NewProc("ShowWindow")
 
 	// Callbacks cannot be freed, so there is one of each; they serve the
 	// one window that is open.
 	pinCtx   atomic.Pointer[context.Context]
 	pinTimer = sync.OnceValue(func() uintptr {
-		closeWindow := windows.NewCallback(func(hwnd, _ uintptr) uintptr {
-			const wmClose = 0x10
-			procPostMessage.Call(hwnd, wmClose, 0, 0)
+		update := windows.NewCallback(func(hwnd, _ uintptr) uintptr {
+			var class [16]uint16
+			procGetClassName.Call(hwnd, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
+			if windows.UTF16ToString(class[:]) != "#32770" { // a dialog
+				return 1
+			}
+			const wmClose, showNoActivate = 0x10, 8
+			if ctx := pinCtx.Load(); ctx != nil && (*ctx).Err() != nil {
+				procPostMessage.Call(hwnd, wmClose, 0, 0)
+			} else if visible, _, _ := procIsVisible.Call(hwnd); visible == 0 {
+				// The first window of a program that was started hidden,
+				// like the service's, is hidden as well.
+				procShowWindow.Call(hwnd, showNoActivate)
+			}
 			return 1
 		})
 		return windows.NewCallback(func(_, _, _, _ uintptr) uintptr {
-			if ctx := pinCtx.Load(); ctx != nil && (*ctx).Err() != nil {
-				procEnumThreadWnd.Call(uintptr(windows.GetCurrentThreadId()), closeWindow, 0)
-			}
+			procEnumThreadWnd.Call(uintptr(windows.GetCurrentThreadId()), update, 0)
 			return 0
 		})
 	})
