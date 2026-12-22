@@ -37,11 +37,18 @@ pw="Rd7-$(openssl rand -hex 4)"
 echo "::add-mask::$pw"
 if [ "$RUNNER_OS" = Windows ]; then
   net.exe user "$USERNAME" "$pw" && export REMOTE_TEST_PASSWORD=$pw
+  # The runner signs in by itself with the old password.
+  for v in AutoAdminLogon ForceAutoLogon; do
+    MSYS_NO_PATHCONV=1 reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' /v $v /t REG_SZ /d 0 /f >/dev/null
+  done
   sc.exe qc RemoteHost | grep START_TYPE
   sc.exe qc RemoteHost | grep -q AUTO_START || { echo "the service does not start with Windows"; failed=1; }
 else
-  sudo dscl . -passwd "/Users/$(whoami)" "$pw" || sudo sysadminctl -resetPasswordFor "$(whoami)" -newPassword "$pw"
-  dscl . -authonly "$(whoami)" "$pw" && export REMOTE_TEST_PASSWORD=$pw
+  # The user's own password cannot be reset here. macOS can let any
+  # administrator unlock the screen, so make one.
+  sudo sysadminctl -addUser remotetest -fullName "Remote Test" -password "$pw" -admin 2>&1 | grep -v "$pw"
+  sudo security authorizationdb write system.login.screensaver authenticate-session-owner-or-admin
+  dscl . -authonly remotetest "$pw" && export REMOTE_TEST_PASSWORD=$pw
 fi
 go test -count=1 -v -timeout 12m -run TestInstalledHost ./internal/e2e
 result=$?

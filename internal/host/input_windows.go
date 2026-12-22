@@ -114,6 +114,7 @@ type windowsInjector struct {
 	bus      *vigemBus
 	busErr   error
 	pads     [4]uint32 // ViGEm serials, 0 = not plugged
+	padSince [4]time.Time
 	warnPads bool
 }
 
@@ -271,6 +272,9 @@ func (w *windowsInjector) inject(e *stream.InputEvent) {
 	}
 }
 
+// padSetup is how long Windows may take to set up a new gamepad.
+const padSetup = 20 * time.Second
+
 func (w *windowsInjector) gamepad(e *stream.InputEvent) {
 	if int(e.Pad) >= len(w.pads) {
 		return
@@ -296,9 +300,15 @@ func (w *windowsInjector) gamepad(e *stream.InputEvent) {
 		}
 		w.logf("host: virtual Xbox 360 controller %d connected", e.Pad+1)
 		w.pads[e.Pad] = serial
+		w.padSince[e.Pad] = time.Now()
 	}
-	if err := w.bus.report(w.pads[e.Pad], e); err != nil {
-		// The pad may have been removed (driver restart): replug next time.
+	if err := w.bus.report(w.pads[e.Pad], e); err != nil && time.Since(w.padSince[e.Pad]) > padSetup {
+		// Never came up, or removed (driver restart): replug next time.
+		if !w.warnPads {
+			w.logf("host: gamepad: %v", err)
+			w.warnPads = true
+		}
+		w.bus.unplug(w.pads[e.Pad])
 		w.pads[e.Pad] = 0
 	}
 }

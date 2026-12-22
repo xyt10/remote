@@ -62,18 +62,22 @@ jobs:
       # accept that).
       - name: Install a virtual sound card (Windows)
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: powershell
+        timeout-minutes: 5
         run: |
+          $ProgressPreference = 'SilentlyContinue'
           $zip = "$env:RUNNER_TEMP\scream.zip"
           Invoke-WebRequest https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip -OutFile $zip
           if ((Get-FileHash $zip).Hash -ne 'FA33E25F9A46C61E4E0CD83362C51C3D2A45C6FE4091AAD7507E240E40F1A520') { throw 'checksum mismatch' }
           Expand-Archive $zip "$env:RUNNER_TEMP\scream"
           $drv = "$env:RUNNER_TEMP\scream\Install\driver\x64"
-          $cert = (Get-AuthenticodeSignature "$drv\Scream.sys").SignerCertificate
+          # Its own certificate has expired: sign it with one made here.
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=remote CI' -CertStoreLocation Cert:\LocalMachine\My
           foreach ($name in 'TrustedPublisher', 'Root') {
-            $store = [System.Security.Cryptography.X509Certificates.X509Store]::new($name, 'LocalMachine')
+            $store = New-Object System.Security.Cryptography.X509Certificates.X509Store $name, 'LocalMachine'
             $store.Open('ReadWrite'); $store.Add($cert); $store.Close()
           }
+          'Scream.sys', 'scream.cat' | ForEach-Object { Set-AuthenticodeSignature "$drv\$_" $cert -HashAlgorithm SHA256 | Format-List Path, Status }
           & "$env:RUNNER_TEMP\scream\Install\helpers\devcon-x64.exe" install "$drv\Scream.inf" '*Scream'
           Set-Service Audiosrv -StartupType Automatic
           Start-Service Audiosrv

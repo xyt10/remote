@@ -76,7 +76,7 @@ func testGamepad(t *testing.T, send func(any)) {
 	send(ev)
 	want := state{buttons: 0x1000 | 0x0100 | 0x0001, lt: 100, rt: 200, lx: 12000, ly: 8000, rx: -20000, ry: -16000}
 	var got state
-	ok := within(8*time.Second, func() bool {
+	ok := within(25*time.Second, func() bool {
 		for i := uintptr(0); i < 4; i++ {
 			var s state
 			if r, _, _ := get.Call(i, uintptr(unsafe.Pointer(&s))); r == 0 {
@@ -105,26 +105,30 @@ func testGamepad(t *testing.T, send func(any)) {
 
 const uacFile = `C:\Users\Public\remote-uac.txt`
 
-// setUpUAC makes administrator prompts work as on a normal PC (runners
-// approve them by themselves).
+// setUpUAC makes a user without administrator rights: programs of the
+// runner's own user have them without being asked.
 func setUpUAC(t *testing.T) bool {
+	if os.Getenv("REMOTE_TEST_PASSWORD") == "" {
+		return false
+	}
 	const key = `HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`
 	if v := powershell(t, "(Get-ItemProperty '"+key+"').EnableLUA"); v != "1" {
 		t.Logf("UAC is off on this machine (EnableLUA=%s): not tested", v)
 		return false
 	}
-	powershell(t, "Set-ItemProperty '"+key+"' ConsentPromptBehaviorAdmin 5; Set-ItemProperty '"+key+"' PromptOnSecureDesktop 1")
+	powershell(t, "Set-ItemProperty '"+key+"' ConsentPromptBehaviorUser 1; Set-ItemProperty '"+key+"' PromptOnSecureDesktop 1")
+	powershell(t, "net user remoteuac $env:REMOTE_TEST_PASSWORD /add")
 	return true
 }
 
-// triggerUAC has a program without administrator rights ask for them.
+// triggerUAC has a program of that user ask for administrator rights.
 func triggerUAC(t *testing.T) {
 	os.Remove(uacFile)
+	script := `C:\Users\Public\remote-uac.ps1`
+	os.WriteFile(script, []byte(`Start-Process cmd.exe -Verb RunAs -ArgumentList '/c whoami /groups > `+uacFile+`'`), 0o644)
 	powershell(t, `$ErrorActionPreference='Stop'
-$a = New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -Command Start-Process cmd.exe -Verb RunAs -ArgumentList '/c whoami /groups > `+uacFile+`'"
-$p = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
-Register-ScheduledTask -TaskName remote-uac -Action $a -Principal $p -Force | Out-Null
-Start-ScheduledTask -TaskName remote-uac`)
+$c = New-Object PSCredential('remoteuac', (ConvertTo-SecureString $env:REMOTE_TEST_PASSWORD -AsPlainText -Force))
+Start-Process powershell.exe -Credential $c -WorkingDirectory C:\Users\Public -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File `+script+`'`)
 }
 
 func uacDone() bool {

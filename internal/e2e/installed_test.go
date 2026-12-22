@@ -254,13 +254,17 @@ func TestInstalledHost(t *testing.T) {
 	checkTone(t, sound)
 
 	if runtime.GOOS == "windows" {
-		watch("jpeg", "installed-gamepad", 3*time.Second, func(send func(any)) { testGamepad(t, send) })
+		watch("jpeg", "installed-gamepad", 30*time.Second, func(send func(any)) { go testGamepad(t, send) })
 		if setUpUAC(t) {
-			watch("jpeg", "uac-prompt", 10*time.Second, func(func(any)) { triggerUAC(t) })
+			watch("jpeg", "uac-prompt", 15*time.Second, func(func(any)) { triggerUAC(t) })
 			if !secureDesktop() {
 				t.Error("no administrator prompt on the secure desktop")
 			}
-			watch("jpeg", "uac-approved", 5*time.Second, func(send func(any)) { pressKeys(send, 56, 21) }) // Alt+Y
+			watch("jpeg", "uac-approved", 6*time.Second, func(send func(any)) {
+				typeText(send, os.Getenv("REMOTE_TEST_PASSWORD"))
+				time.Sleep(300 * time.Millisecond)
+				pressKeys(send, 28)
+			})
 			if !within(10*time.Second, func() bool { return uacDone() }) {
 				t.Error("the administrator prompt was not approved")
 			}
