@@ -420,17 +420,19 @@ func TestInstalledHost(t *testing.T) {
 			t.Fatal("the host of the other user does not show up")
 		}
 	}
-	watch("jpeg", "signed-in", 5*time.Second, nil)
+	// Longer looks from here on: a Mac is very busy after the first sign-in
+	// of a user, and may manage only two pictures a second.
+	watch("jpeg", "signed-in", 10*time.Second, nil)
 	if runtime.GOOS == "darwin" {
 		// The same question again, a little higher.
-		watch("jpeg", "signed-in-allowed", 6*time.Second, func(send func(any)) { clickAt(send, 0x68, 0x85) })
-		watch("jpeg", "signed-in-locked", 12*time.Second, func(send func(any)) {
+		watch("jpeg", "signed-in-allowed", 15*time.Second, func(send func(any)) { clickAt(send, 0x68, 0x85) })
+		watch("jpeg", "signed-in-locked", 20*time.Second, func(send func(any)) {
 			send(map[string]any{"type": "action", "action": "lock"})
 		})
 		if !within(5*time.Second, secureDesktop) {
 			t.Fatal("the screen is not locked")
 		}
-		watch("jpeg", "signed-in-unlocked", 10*time.Second, func(send func(any)) {
+		watch("jpeg", "signed-in-unlocked", 15*time.Second, func(send func(any)) {
 			pressKeys(send, 57)
 			enter(send)
 		})
@@ -446,7 +448,7 @@ func TestInstalledHost(t *testing.T) {
 		signIn()
 		time.Sleep(12 * time.Second)
 		name = "second"
-		watch("jpeg", "signed-in-again", 5*time.Second, nil)
+		watch("jpeg", "signed-in-again", 10*time.Second, nil)
 	}
 }
 
