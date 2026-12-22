@@ -64,10 +64,11 @@ jobs:
         shell: powershell
         run: |
           reg.exe add HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE /v DisablePrivacyExperience /t REG_DWORD /d 1 /f
-          Get-Process | Where-Object MainWindowHandle -ne 0 | Format-Table Id, ProcessName, MainWindowTitle
+          reg.exe add HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced /v StartShownOnUpgrade /t REG_DWORD /d 1 /f
           Get-Process WWAHost, WebViewHost, UserOOBEBroker, CloudExperienceHostBroker -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName; Stop-Process $_ -Force }
-          Start-Sleep 3
-          Get-Process | Where-Object MainWindowHandle -ne 0 | Format-Table Id, ProcessName, MainWindowTitle
+          Start-Sleep 15
+          # The start menu opens by itself then.
+          (New-Object -ComObject WScript.Shell).SendKeys('{ESC}')
           exit 0
       # Scream, an open source virtual sound card (test-signed: runners
       # accept that).

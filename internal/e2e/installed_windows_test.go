@@ -111,30 +111,25 @@ func testGamepad(t *testing.T, send func(any)) {
 
 const uacFile = `C:\Users\Public\remote-uac.txt`
 
-// setUpUAC makes a user without administrator rights: programs of the
-// runner's own user have them without being asked.
+// uacScript asks for administrator rights.
+const uacScript = `C:\Users\Public\remote-uac.ps1`
+
+// setUpUAC makes administrator prompts work as on a normal PC (runners
+// approve them by themselves).
 func setUpUAC(t *testing.T) bool {
-	if os.Getenv("REMOTE_TEST_PASSWORD") == "" {
-		return false
-	}
 	const key = `HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`
 	if v := powershell(t, "(Get-ItemProperty '"+key+"').EnableLUA"); v != "1" {
-		t.Logf("UAC is off on this machine (EnableLUA=%s): not tested", v)
+		t.Logf("UAC is off on this machine (EnableLUA=%s): NOT tested", v)
 		return false
 	}
-	powershell(t, "Set-ItemProperty '"+key+"' ConsentPromptBehaviorUser 1; Set-ItemProperty '"+key+"' PromptOnSecureDesktop 1")
-	powershell(t, "net user remoteuac $env:REMOTE_TEST_PASSWORD /add")
-	return true
-}
-
-// triggerUAC has a program of that user ask for administrator rights.
-func triggerUAC(t *testing.T) {
+	powershell(t, "Set-ItemProperty '"+key+"' ConsentPromptBehaviorAdmin 5; Set-ItemProperty '"+key+"' PromptOnSecureDesktop 1")
 	os.Remove(uacFile)
-	script := `C:\Users\Public\remote-uac.ps1`
-	os.WriteFile(script, []byte(`Start-Process cmd.exe -Verb RunAs -ArgumentList '/c whoami /groups > `+uacFile+`' *> `+uacFile+`.log`), 0o644)
-	powershell(t, `$ErrorActionPreference='Stop'
-$c = New-Object PSCredential('remoteuac', (ConvertTo-SecureString $env:REMOTE_TEST_PASSWORD -AsPlainText -Force))
-Start-Process powershell.exe -Credential $c -WorkingDirectory C:\Users\Public -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File `+script+`'`)
+	os.Remove(uacFile + ".log")
+	if err := os.WriteFile(uacScript, []byte(`whoami /groups | Select-String 'S-1-16' *> `+uacFile+`.log
+Start-Process cmd.exe -Verb RunAs -ArgumentList '/c whoami /groups > `+uacFile+`' *>> `+uacFile+`.log`), 0o644); err != nil {
+		t.Error(err)
+	}
+	return true
 }
 
 // uacLog is what that program had to say.

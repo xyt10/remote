@@ -19,6 +19,7 @@ func onConsole() bool                   { return true }
 func leaveConsole(*testing.T)           {}
 func testGamepad(*testing.T, func(any)) {}
 func setUpUAC(*testing.T) bool          { return false }
-func triggerUAC(*testing.T)             {}
 func uacDone() bool                     { return false }
 func uacLog() string                    { return "" }
+
+const uacScript = ""
