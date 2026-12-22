@@ -281,6 +281,7 @@ func TestDesktopTyping(t *testing.T) {
 	press(57)     // space
 	const text = "你好 café 😀 Zażółć"
 	inj.Inject(&stream.InputEvent{Type: stream.InputText, Text: text})
+	waitForEditor(t)
 	time.Sleep(time.Second)
 	mod := uint16(29) // Ctrl
 	if runtime.GOOS == "darwin" {

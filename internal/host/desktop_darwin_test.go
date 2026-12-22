@@ -43,6 +43,8 @@ func keyIsDown(code uint16) bool {
 	return state(1 /* the hardware */, macKeys[code])
 }
 
+func waitForEditor(*testing.T) {}
+
 func openEditor(t *testing.T, ctx context.Context, file string) func() {
 	if out, err := exec.CommandContext(ctx, "open", "-a", "TextEdit", file).CombinedOutput(); err != nil {
 		t.Fatalf("open TextEdit: %v %s", err, out)

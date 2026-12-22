@@ -51,6 +51,24 @@ func openEditor(t *testing.T, ctx context.Context, file string) func() {
 	return func() { exec.Command("taskkill", "/F", "/IM", "notepad.exe").Run(); cmd.Wait() }
 }
 
+// waitForEditor waits until Notepad has time for keys. The first Chinese
+// characters and emoji keep it busy for a while (it loads the fonts), and a
+// shortcut that comes meanwhile is only a letter for it: when it gets to the
+// key it asks whether Ctrl is down, and by then it is not.
+func waitForEditor(t *testing.T) {
+	start, quick, slowest := time.Now(), 0, time.Duration(0)
+	for quick < 10 && time.Since(start) < 20*time.Second {
+		asked := time.Now()
+		waitForApp(focusedWindow(), true) // three pauses of 8 ms, usually 16
+		took := time.Since(asked)
+		slowest = max(slowest, took)
+		if quick++; took > 100*time.Millisecond {
+			quick = 0
+		}
+	}
+	t.Logf("the editor was ready after %v, the longest wait for an answer was %v", time.Since(start).Round(time.Millisecond), slowest.Round(time.Millisecond))
+}
+
 func noSoundCard(err error) bool { return strings.Contains(err.Error(), "no default playback device") }
 
 func playSound(t *testing.T, file string) func() {
