@@ -334,6 +334,11 @@ func TestInstalledHost(t *testing.T) {
 		t.Error("files are served although nobody is signed in")
 	}
 	watch("jpeg", "signin", 5*time.Second, nil)
+	if runtime.GOOS == "darwin" {
+		// macOS 15 asks once more whether this program may record the
+		// screen; Enter allows it.
+		watch("jpeg", "signin-allowed", 6*time.Second, func(send func(any)) { pressKeys(send, 28) })
+	}
 	if slices.Contains(features, any("sas")) {
 		watch("jpeg", "signin-sas", 5*time.Second, func(send func(any)) {
 			send(map[string]any{"type": "action", "action": "sas"})
@@ -363,6 +368,8 @@ func TestInstalledHost(t *testing.T) {
 		}
 		enter(send)
 		if !within(40*time.Second, onConsole) {
+			ws.Close()
+			watch("jpeg", "signin-failed", 4*time.Second, nil)
 			t.Fatal("signing in from the sign-in screen failed")
 		}
 	}()
