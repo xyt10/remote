@@ -60,13 +60,14 @@ else
   sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true
   cp "$exe" /Users/Shared/remote-bin
   # Which event sources work on the sign-in screen (internal/host).
-  go test -c -o /Users/Shared/probe ./internal/host
-  sudo sqlite3 "$db" "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags) values ('kTCCServiceAccessibility', '/Users/Shared/probe', 1, 2, 4, 1, 0, 'UNUSED', 0)"
+  cp -R ~/Applications/Remote.app /Users/Shared/Probe.app
+  go test -c -o /Users/Shared/Probe.app/Contents/MacOS/remote ./internal/host
+  codesign --force -s - /Users/Shared/Probe.app
   sudo tee /Library/LaunchAgents/remote.probe.plist >/dev/null <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>Label</key><string>remote.probe</string>
-<key>ProgramArguments</key><array><string>/Users/Shared/probe</string><string>-test.run=^TestEventSources$</string><string>-test.v</string></array>
+<key>ProgramArguments</key><array><string>/Users/Shared/Probe.app/Contents/MacOS/remote</string><string>-test.run=^TestEventSources$</string><string>-test.v</string></array>
 <key>LimitLoadToSessionType</key><string>LoginWindow</string>
 <key>RunAtLoad</key><true/>
 <key>StandardOutPath</key><string>/Library/Logs/probe.log</string>
