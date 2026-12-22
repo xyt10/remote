@@ -261,6 +261,7 @@ func (w *windowsInjector) inject(e *stream.InputEvent) {
 			}
 			w.sendKey(keybdInput{scan: u, flags: keyUnicode})
 			w.sendKey(keybdInput{scan: u, flags: keyUnicode | keyUp})
+			time.Sleep(textPause)
 		}
 	case stream.InputGamepad:
 		w.gamepad(e)
@@ -271,6 +272,10 @@ func (w *windowsInjector) inject(e *stream.InputEvent) {
 		}
 	}
 }
+
+// textPause follows each character of a text: the Notepad of Windows 11
+// repeats the last one instead of the others if they come too quickly.
+var textPause = 10 * time.Millisecond
 
 // padSetup is how long Windows may take to set up a new gamepad.
 const padSetup = 20 * time.Second

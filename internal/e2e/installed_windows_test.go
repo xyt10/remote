@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"encoding/binary"
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
@@ -18,8 +19,10 @@ import (
 
 func powershell(t *testing.T, script string) string {
 	t.Helper()
-	out, err := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script).CombinedOutput()
-	if err != nil {
+	cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script)
+	cmd.WaitDelay = 2 * time.Second // what it starts keeps its output open
+	out, err := cmd.CombinedOutput()
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		t.Errorf("%s: %v %s", script, err, out)
 	}
 	return strings.TrimSpace(string(out))

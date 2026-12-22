@@ -49,14 +49,10 @@ if [ "$RUNNER_OS" = Windows ]; then
   sc.exe qc RemoteHost | grep START_TYPE
   sc.exe qc RemoteHost | grep -q AUTO_START || { echo "the service does not start with Windows"; failed=1; }
 else
-  # Only an administrator with a password can set the user's: make one.
-  me=$(whoami)
-  sudo sysadminctl -addUser remotetest -fullName "Remote Test" -password "$pw" -admin 2>&1 | grep -v -- ---
-  sudo sysadminctl -adminUser remotetest -adminPassword "$pw" -resetPasswordFor "$me" -newPassword "$pw" 2>&1 | grep -v -- ---
-  export REMOTE_TEST_PASSWORD=$pw
-  # Where macOS refuses that, the test types a wrong password, which at least
-  # shows that it gets into the password box and is submitted.
-  if dscl . -authonly "$me" "$pw"; then echo "the user's password is known"; else export REMOTE_TEST_PASSWORD_WRONG=1; fi
+  # Nobody knows the user's own password here, and macOS does not let anyone
+  # else change it. The test types this one, which is wrong, to show that it
+  # gets into the password box and is submitted.
+  export REMOTE_TEST_PASSWORD=$pw REMOTE_TEST_PASSWORD_WRONG=1
 fi
 go test -count=1 -v -timeout 12m -run TestInstalledHost ./internal/e2e
 result=$?

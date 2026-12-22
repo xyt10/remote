@@ -29,10 +29,15 @@ var (
 	procSetWindowPos  = pinUser32.NewProc("SetWindowPos")
 	procShowWindow    = pinUser32.NewProc("ShowWindow")
 
+	procSetForeground    = pinUser32.NewProc("SetForegroundWindow")
+	procRegisterHotKey   = pinUser32.NewProc("RegisterHotKey")
+	procUnregisterHotKey = pinUser32.NewProc("UnregisterHotKey")
+
 	// Callbacks cannot be freed, so there is one of each; they serve the
 	// one window that is open.
-	pinCtx   atomic.Pointer[context.Context]
-	pinTimer = sync.OnceValue(func() uintptr {
+	pinCtx    atomic.Pointer[context.Context]
+	pinHotKey bool // registered; only for the window's thread
+	pinTimer  = sync.OnceValue(func() uintptr {
 		update := windows.NewCallback(func(hwnd, _ uintptr) uintptr {
 			var class [16]uint16
 			procGetClassName.Call(hwnd, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
@@ -66,13 +71,30 @@ var (
 				if other != 0 && other != me {
 					attached, _, _ = procAttachInput.Call(me, other, 1)
 				}
-				// Or unless it had the last input: an empty mouse event will
-				// do. It is all there is when no window is in front.
-				in := mouseINPUT{typ: inputMouse}
-				procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+				if pinHotKey {
+					procSetForeground.Call(hwnd)
+				}
 				procSetWindowPos.Call(hwnd, topmost, 0, 0, 0, 0, noSize|noMove|noActivate)
 				if attached != 0 {
 					procAttachInput.Call(me, other, 0)
+				}
+				if style, _, _ := procGetWindowLong.Call(hwnd, exStyle); style&exTopmost == 0 {
+					// Not with a console in front: its thread is not the one
+					// that owns the window. Whoever has its hot key pressed
+					// may come to the front, so press one (F24) for the next
+					// time around. That takes the focus, so only as a last
+					// resort.
+					const noRepeat, vkF24 = 0x4000, 0x87
+					if !pinHotKey {
+						ok, _, _ := procRegisterHotKey.Call(0, 1, noRepeat, vkF24)
+						pinHotKey = ok != 0
+					}
+					if pinHotKey {
+						for _, flags := range []uint32{0, keyUp} {
+							in := keyINPUT{typ: inputKeyboard, ki: keybdInput{vk: vkF24, flags: flags}}
+							procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(mouseINPUT{}))
+						}
+					}
 				}
 			}
 			return 1
@@ -105,6 +127,10 @@ func showPIN(ctx context.Context, name, pin string) {
 		const iconInformation, topmost = 0x40, 0x40000
 		procMessageBox.Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), iconInformation|topmost)
 		procKillTimer.Call(0, id)
+		if pinHotKey {
+			procUnregisterHotKey.Call(0, 1)
+			pinHotKey = false
+		}
 	}()
 	<-done
 }
