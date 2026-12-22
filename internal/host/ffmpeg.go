@@ -465,6 +465,11 @@ func (v *ffmpegVideo) run() {
 // the macOS permission it waits forever, and drivers can hang.
 const firstFrameTimeout = 15 * time.Second
 
+// stallTimeout is how long a running ffmpeg may go without a new picture.
+// Every capture repeats a picture that does not change, but the one of macOS
+// can go silent when the screen gets locked.
+const stallTimeout = 3 * time.Second
+
 func (v *ffmpegVideo) runOnce() (desktop string, err error) {
 	args := v.args()
 	v.cfg.Logf("host: %s %s", v.cfg.Path, strings.Join(args, " "))
@@ -553,8 +558,11 @@ func (v *ffmpegVideo) pump(r io.Reader) error {
 			return &encodedFrame{key: f.key, data: f.data}, nil
 		}
 	}
+	stall := time.AfterFunc(firstFrameTimeout, v.restartStalled)
+	defer stall.Stop()
 	for {
 		f, err := next()
+		stall.Stop() // a slow network is no reason
 		if err != nil {
 			return err
 		}
@@ -568,6 +576,17 @@ func (v *ffmpegVideo) pump(r io.Reader) error {
 		if !v.emit(f) {
 			return nil
 		}
+		stall.Reset(stallTimeout)
+	}
+}
+
+func (v *ffmpegVideo) restartStalled() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.proc != nil && v.gotFrame && !v.restarting {
+		v.cfg.Logf("host: no new picture for %v, starting the capture again", stallTimeout)
+		v.restarting = true
+		v.proc.kill()
 	}
 }
 

@@ -376,16 +376,7 @@ func TestInstalledHost(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		// macOS 15 asks once more whether this program may record the
 		// screen: click on Allow, in the middle at 43 or 54 % of the height.
-		watch("jpeg", "signin-allowed", 6*time.Second, func(send func(any)) {
-			for _, y := range []byte{0x6D, 0x8B} {
-				send([]byte{5, stream.InputMouseAbs, 0x80, 0, y, 0x30})
-				time.Sleep(500 * time.Millisecond)
-				for _, down := range []byte{1, 0} {
-					send([]byte{3, stream.InputMouseBtn, 0, down})
-					time.Sleep(100 * time.Millisecond)
-				}
-			}
-		})
+		watch("jpeg", "signin-allowed", 6*time.Second, func(send func(any)) { clickAt(send, 0x6D, 0x8B) })
 		watch("jpeg", "signin-ready", 5*time.Second, nil)
 	}
 	if slices.Contains(features, any("sas")) {
@@ -414,11 +405,23 @@ func TestInstalledHost(t *testing.T) {
 		// known, so the screen can be unlocked.
 		secondHost(t)
 		name = "second"
-		time.Sleep(10 * time.Second)
+		if !within(time.Minute, func() bool {
+			r, err := http.Get(base + "/api/peers")
+			if err != nil {
+				return false
+			}
+			defer r.Body.Close()
+			b, _ := io.ReadAll(r.Body)
+			return bytes.Contains(b, []byte(`"second"`))
+		}) {
+			t.Fatal("the host of the other user does not show up")
+		}
 	}
 	watch("jpeg", "signed-in", 5*time.Second, nil)
 	if runtime.GOOS == "darwin" {
-		watch("jpeg", "signed-in-locked", 6*time.Second, func(send func(any)) {
+		// The same question again, a little higher.
+		watch("jpeg", "signed-in-allowed", 6*time.Second, func(send func(any)) { clickAt(send, 0x68, 0x85) })
+		watch("jpeg", "signed-in-locked", 12*time.Second, func(send func(any)) {
 			send(map[string]any{"type": "action", "action": "lock"})
 		})
 		if !within(5*time.Second, secureDesktop) {
@@ -452,6 +455,18 @@ func pressKeys(send func(any), codes ...byte) {
 	for i := len(codes) - 1; i >= 0; i-- {
 		send([]byte{4, stream.InputKey, 0, codes[i], 0})
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// clickAt clicks in the middle of the screen at these heights (of 256).
+func clickAt(send func(any), heights ...byte) {
+	for _, y := range heights {
+		send([]byte{5, stream.InputMouseAbs, 0x80, 0, y, 0x30})
+		time.Sleep(500 * time.Millisecond)
+		for _, down := range []byte{1, 0} {
+			send([]byte{3, stream.InputMouseBtn, 0, down})
+			time.Sleep(100 * time.Millisecond)
+		}
 	}
 }
 
