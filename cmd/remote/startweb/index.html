@@ -18,6 +18,7 @@ h1 { font-size:22px; margin:0 } h2 { font-size:17px; margin:0 0 6px }
 .card p { color:var(--muted); font-size:13.5px; margin:0 0 14px }
 label { display:block; font-size:13.5px; color:var(--muted); margin-bottom:12px }
 input { display:block; width:100%; margin-top:5px; padding:10px 12px; font:14px ui-monospace,Menlo,Consolas,monospace; color:var(--text); background:#0f1218; border:1px solid var(--line); border-radius:8px }
+label.check { display:flex; gap:9px; align-items:flex-start } label.check input { width:auto; margin:5px 0 0; flex:none }
 input:focus, button:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:1px }
 button { font:inherit; padding:9px 16px; border-radius:8px; border:1px solid #3a404d; background:#2a2f3a; color:var(--text); cursor:pointer }
 button.primary { background:var(--accent); border-color:var(--accent); color:#08121c; font-weight:600 }
@@ -57,6 +58,7 @@ details { margin-top:18px; color:var(--muted); font-size:13.5px } summary { curs
       <h2>让这台电脑能被控制</h2>
       <div class="state" id="hostState"></div>
       <div id="pins"></div>
+      <label class="check" id="wakeRow" hidden><input type="checkbox" id="wake" checked><span id="wakeText"></span></label>
       <div class="row"><button class="primary" id="install">安装</button><button id="uninstall">停止并取消自启</button></div>
       <p id="hint" style="margin:12px 0 0"></p>
       <p class="err" id="hostErr" role="alert"></p>
@@ -67,6 +69,10 @@ details { margin-top:18px; color:var(--muted); font-size:13.5px } summary { curs
 <script>
 const $ = (id) => document.getElementById(id);
 const token = location.hash.slice(1);
+const WAKE = {
+  windows: '允许远程开机：打开网卡的唤醒功能，并关闭 Windows 的「快速启动」（开机会慢几秒）。',
+  darwin: '允许远程唤醒：打开「唤醒以供网络访问」。Mac 睡眠时能叫醒，关机后不能。',
+};
 let state = null, busy = false, joining = false;
 async function api(method, path, body) {
   let r;
@@ -88,6 +94,8 @@ function show(s) {
   $('hostState').innerHTML = '<span class="dot' + (s.running ? ' on' : '') + '"></span>';
   $('hostState').append(!s.running ? (s.installed ? '已安装，但没有在运行' : '没有安装') : streaming ? '正在被远程查看' : '运行中，等待连接');
   $('install').hidden = s.running;
+  $('wakeRow').hidden = s.running || !WAKE[s.os];
+  $('wakeText').textContent = WAKE[s.os] || '';
   $('install').textContent = s.installed ? '重新安装' : '安装';
   $('uninstall').hidden = !s.installed;
   $('hint').textContent = s.running ? (s.host.clients?.length ? '已配对：' + s.host.clients.map((c) => c.name).join('、') : '第一次连接时，这里会显示配对用的 PIN。')
@@ -109,7 +117,7 @@ $('join').onsubmit = (e) => { e.preventDefault(); act($('joinBtn'), 'joinErr', '
 $('change').onclick = () => { joining = true; show(state); $('code').focus(); };
 $('joinCancel').onclick = () => { joining = false; show(state); };
 $('client').onclick = () => act($('client'), 'clientErr', '正在启动…', async () => { location.href = (await api('POST', '/api/client/open')).url; });
-$('install').onclick = () => act($('install'), 'hostErr', '正在安装…', async () => { state = await api('POST', '/api/host/install'); });
+$('install').onclick = () => act($('install'), 'hostErr', '正在安装…', async () => { state = await api('POST', '/api/host/install', { no_wake: !$('wake').checked }); });
 $('uninstall').onclick = () => { if (confirm('以后别的设备就连不上这台电脑了。确定吗？')) act($('uninstall'), 'hostErr', '正在停止…', async () => { state = await api('POST', '/api/host/uninstall'); }); };
 async function poll() { if (!busy) try { const s = await api('GET', '/api/state'); if (!busy) show(s); } catch (e) { $('sub').textContent = e.message; } }
 poll(); setInterval(poll, 2000);

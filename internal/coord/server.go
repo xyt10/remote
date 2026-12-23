@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/xyt10/remote/internal/disco"
 	"github.com/xyt10/remote/internal/key"
+	"github.com/xyt10/remote/internal/wol"
 )
 
 // OnlineTimeout is how long after its last heartbeat a node counts as online.
@@ -39,7 +41,20 @@ type Server struct {
 	changed  chan struct{} // closed and replaced whenever the netmap changes
 	relays   map[key.Public]*relayConn
 	stunPort int
+	wakes    map[key.Public]*wake // by the host to wake
 }
+
+// wake is the last request to wake a host.
+type wake struct {
+	order   WakeOrder
+	asked   time.Time
+	helpers map[key.Public]bool
+}
+
+const (
+	wakeOrderFor = time.Minute     // how long helpers are told
+	wokenFor     = 5 * time.Minute // how long the host is told why it is awake
+)
 
 type persisted struct {
 	NextIP uint32  `json:"next_ip"`
@@ -57,6 +72,7 @@ func NewServer(authKey, statePath string) *Server {
 		version:   1,
 		changed:   make(chan struct{}),
 		relays:    map[key.Public]*relayConn{},
+		wakes:     map[key.Public]*wake{},
 	}
 }
 
@@ -123,6 +139,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/register", s.handleRegister)
 	mux.HandleFunc("/api/netmap", s.handleNetMap)
 	mux.HandleFunc("/api/nodes", s.handleNodes)
+	mux.HandleFunc("/api/wake", s.handleWake)
 	mux.HandleFunc("/relay", s.handleRelay)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
 	return mux
@@ -157,6 +174,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad signature", http.StatusUnauthorized)
 		return
 	}
+	if len(req.Wake) > 0 && !req.Key.Verify(req.WakeSignedBytes(), req.WakeSig) {
+		http.Error(w, "bad signature", http.StatusUnauthorized)
+		return
+	}
+	wake := wol.Clean(req.Wake)
 	name := sanitizeName(req.Name)
 	var eps []string
 	for _, e := range req.Endpoints {
@@ -188,6 +210,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		changed = true
 	}
 	n.OS, n.Host, n.Endpoints, n.Online, n.LastSeen = req.OS, req.Host, eps, true, time.Now()
+	if len(wake) > 0 && !slices.Equal(n.Wake, wake) {
+		n.Wake = wake
+		changed = true
+	}
 	if changed {
 		s.bumpLocked()
 		s.saveLocked()
@@ -265,6 +291,14 @@ func (s *Server) handleNetMap(w http.ResponseWriter, r *http.Request) {
 					nm.Peers = append(nm.Peers, *n)
 				}
 			}
+			for k, w := range s.wakes {
+				if w.helpers[self] && time.Since(w.asked) < wakeOrderFor {
+					nm.Wake = append(nm.Wake, w.order)
+				}
+				if k == self && time.Since(w.asked) < wokenFor {
+					nm.Woken = w.order.ID
+				}
+			}
 			s.mu.Unlock()
 			sort.Slice(nm.Peers, func(i, j int) bool { return nm.Peers[i].Name < nm.Peers[j].Name })
 			writeJSON(w, nm)
@@ -298,6 +332,48 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
 	writeJSON(w, nodes)
+}
+
+// handleWake wakes a host that is asleep or switched off. The packet that
+// does it must come from the host's own local network, so everyone who is
+// online there is asked to send it.
+func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.authorized(r) {
+		http.Error(w, "bad auth key", http.StatusUnauthorized)
+		return
+	}
+	var req WakeRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	n := s.nodes[req.Key]
+	if n == nil || len(n.Wake) == 0 {
+		s.mu.Unlock()
+		http.Error(w, "do not know how to wake this one", http.StatusNotFound)
+		return
+	}
+	now := time.Now()
+	wk := &wake{asked: now, helpers: map[key.Public]bool{}, order: WakeOrder{ID: now.UnixNano(), Name: n.Name, Addrs: n.Wake}}
+	resp := WakeResponse{Via: []string{}}
+	for k, p := range s.nodes {
+		if k != req.Key && p.Online && slices.ContainsFunc(p.Endpoints, func(ep string) bool { return wol.Near(n.Wake, ep) }) {
+			wk.helpers[k] = true
+			resp.Via = append(resp.Via, p.Name)
+		}
+	}
+	s.wakes[req.Key] = wk
+	s.bumpLocked()
+	s.mu.Unlock()
+	sort.Strings(resp.Via)
+	resp.Coordinator = wol.Send(wk.order.Addrs) == nil
+	s.Logf("coord: waking %s, by way of %v (and from here: %v)", wk.order.Name, resp.Via, resp.Coordinator)
+	writeJSON(w, resp)
 }
 
 // expireLoop marks nodes offline when their heartbeat stops.

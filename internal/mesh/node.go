@@ -25,6 +25,7 @@ import (
 
 	"github.com/xyt10/remote/internal/coord"
 	"github.com/xyt10/remote/internal/key"
+	"github.com/xyt10/remote/internal/wol"
 )
 
 // Config configures a Node.
@@ -60,7 +61,13 @@ type Node struct {
 	self    coord.Node
 	nm      *coord.NetMap
 	nmReady chan struct{}
-	nmCh    chan struct{} // closed on every netmap change
+	nmCh    chan struct{}   // closed on every netmap change
+	live    context.Context // for talking to the coordinator; ends when the computer sleeps
+	unlive  context.CancelFunc
+	resumed time.Time      // when it last woke up
+	orders  map[int64]bool // wake orders already carried out
+	woken   int64          // coord.NetMap.Woken
+	wokenCh chan struct{}
 }
 
 // QUICConfig is used for every peer connection.
@@ -105,7 +112,9 @@ func Start(ctx context.Context, cfg Config) (*Node, error) {
 		regKick: make(chan struct{}, 1),
 		nmReady: make(chan struct{}),
 		nmCh:    make(chan struct{}),
+		wokenCh: make(chan struct{}, 1),
 	}
+	n.live, n.unlive = context.WithCancel(ctx)
 	n.conn = newConn(priv, udp, cfg.Logf)
 	n.conn.forceRelay = cfg.ForceRelay
 	n.conn.debugLoss = cfg.DebugLoss
@@ -132,11 +141,12 @@ func Start(ctx context.Context, cfg Config) (*Node, error) {
 	n.conn.mu.Lock()
 	n.conn.relay = rc
 	n.conn.mu.Unlock()
-	go rc.run(ctx)
+	go rc.run(ctx, n.liveCtx)
 
 	n.tr = &quic.Transport{Conn: n.conn}
 	go n.registerLoop()
 	go n.netmapLoop()
+	go n.watchSleep()
 	go func() {
 		<-ctx.Done()
 		n.tr.Close()
@@ -200,8 +210,13 @@ func (n *Node) register() (*coord.RegisterResponse, error) {
 		req.Endpoints = append(req.Endpoints, ep.String())
 	}
 	req.Sig = n.priv.Sign(req.SignedBytes())
+	if n.cfg.Host {
+		if req.Wake = wol.Local(); len(req.Wake) > 0 {
+			req.WakeSig = n.priv.Sign(req.WakeSignedBytes())
+		}
+	}
 	body, _ := json.Marshal(req)
-	hr, _ := http.NewRequestWithContext(n.ctx, http.MethodPost, n.cfg.ControlURL+"/api/register", bytes.NewReader(body))
+	hr, _ := http.NewRequestWithContext(n.liveCtx(), http.MethodPost, n.cfg.ControlURL+"/api/register", bytes.NewReader(body))
 	hr.Header.Set("Authorization", "Bearer "+n.cfg.AuthKey)
 	hr.Header.Set("Content-Type", "application/json")
 	resp, err := n.hc.Do(hr)
@@ -240,6 +255,12 @@ func (n *Node) registerLoop() {
 		}
 		if _, err := n.register(); err != nil && n.ctx.Err() == nil {
 			n.cfg.Logf("mesh: register: %v", err)
+			n.mu.Lock()
+			early := !n.resumed.IsZero() && time.Since(n.resumed) < time.Minute
+			n.mu.Unlock()
+			if early { // the network takes a moment to come back, too
+				time.AfterFunc(2*time.Second, n.kickRegister)
+			}
 		}
 	}
 }
@@ -248,11 +269,12 @@ func (n *Node) netmapLoop() {
 	var since uint64
 	for n.ctx.Err() == nil {
 		u := fmt.Sprintf("%s/api/netmap?key=%s&since=%d", n.cfg.ControlURL, n.pub, since)
-		hr, _ := http.NewRequestWithContext(n.ctx, http.MethodGet, u, nil)
+		live := n.liveCtx()
+		hr, _ := http.NewRequestWithContext(live, http.MethodGet, u, nil)
 		hr.Header.Set("Authorization", "Bearer "+n.cfg.AuthKey)
 		resp, err := n.hc.Do(hr)
 		if err != nil {
-			if n.ctx.Err() == nil {
+			if live.Err() == nil {
 				n.cfg.Logf("mesh: netmap: %v", err)
 				time.Sleep(2 * time.Second)
 			}
@@ -297,6 +319,20 @@ func (n *Node) applyNetMap(nm *coord.NetMap) {
 	n.conn.setPeers(peers)
 	n.mu.Lock()
 	first := n.nm == nil
+	seen := n.orders
+	n.orders = map[int64]bool{}
+	for _, o := range nm.Wake {
+		if n.orders[o.ID] = true; !seen[o.ID] {
+			go n.carryOut(o)
+		}
+	}
+	if nm.Woken != 0 && nm.Woken != n.woken {
+		n.woken = nm.Woken
+		select {
+		case n.wokenCh <- struct{}{}:
+		default:
+		}
+	}
 	n.nm = nm
 	n.self = nm.Self
 	close(n.nmCh)

@@ -89,18 +89,24 @@ func setup(t *testing.T, ctx context.Context, forceRelay bool, loss float64) (*h
 	return h, inj, base
 }
 
-// newClient starts another client node and returns its UI base URL.
-func newClient(t *testing.T, ctx context.Context, coordURL, name string) string {
+// startClient starts another client node.
+func startClient(t *testing.T, ctx context.Context, coordURL, name string) (*mesh.Node, string) {
 	cn, err := mesh.Start(ctx, mesh.Config{ControlURL: coordURL, AuthKey: "k", Name: name, StateDir: t.TempDir(), Logf: logf(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(client.New(cn, logf(t)).Handler())
 	t.Cleanup(ts.Close)
+	return cn, ts.URL
+}
+
+// newClient starts another client node and returns its UI base URL.
+func newClient(t *testing.T, ctx context.Context, coordURL, name string) string {
+	cn, base := startClient(t, ctx, coordURL, name)
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if p, ok := cn.FindPeer("desk"); ok && p.Online {
-			return ts.URL
+			return base
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("host never showed up")

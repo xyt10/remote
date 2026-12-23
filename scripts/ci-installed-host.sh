@@ -10,6 +10,17 @@ scripts/deps.sh "$(go env GOOS)" "$(go env GOARCH)" internal/bundle/assets || ex
 CGO_ENABLED=0 go build -tags bundle -o "$exe" ./cmd/remote || exit 1
 "$exe" coord -listen 127.0.0.1:7470 -authkey "$REMOTE_AUTHKEY" -state "$RUNNER_TEMP/coord" &
 sleep 2
+# Settings as on a computer that cannot be woken yet.
+fast() { powershell.exe -NoProfile -Command "(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power').HiberbootEnabled" | tr -d '\r'; }
+womp() { pmset -g custom | awk '/^[^ ]/ { ac = /^AC Power/ } ac && $1 == "womp" { print $2 }'; }
+if [ "$RUNNER_OS" = Windows ]; then
+  powershell.exe -NoProfile -Command "Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' HiberbootEnabled 1 -Type DWord
+    Get-NetAdapter -Physical | Format-List Name, InterfaceDescription, NdisPhysicalMedium, PnPDeviceID
+    Get-NetAdapterPowerManagement | Format-List Name, WakeOnMagicPacket
+    foreach (\$c in 'MSPower_DeviceWakeEnable', 'MSNdis_DeviceWakeOnMagicPacketOnly') { \$c; Get-CimInstance -Namespace root\wmi -ClassName \$c -ErrorAction SilentlyContinue | Format-List InstanceName, Enable* }"
+else
+  sudo pmset -c womp 0; echo "wake for network access: $(womp)"
+fi
 echo "== install"
 "$exe" install host -encoder libx264
 echo "exit code $?"
@@ -46,6 +57,9 @@ if [ "$RUNNER_OS" = Windows ]; then
   for v in AutoAdminLogon ForceAutoLogon; do
     MSYS_NO_PATHCONV=1 reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' /v $v /t REG_SZ /d 0 /f >/dev/null
   done
+  echo "fast startup: $(fast)"
+  [ "$(fast)" = 0 ] || { echo "fast startup is still on"; failed=1; }
+  cat "/c/Program Files/Remote/host/wake.json"; echo
   sc.exe qc RemoteHost | grep START_TYPE
   sc.exe qc RemoteHost | grep -q AUTO_START || { echo "the service does not start with Windows"; failed=1; }
 else
@@ -67,6 +81,9 @@ else
   sudo defaults write /Library/Preferences/com.apple.loginwindow SHOWFULLNAME -bool true
   sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true
   cp "$exe" /Users/Shared/remote-bin
+  # Virtual Macs may not have this setting.
+  echo "wake for network access: $(womp)"
+  [ "$(womp)" = 0 ] && { echo "wake for network access is still off"; failed=1; }
   ls -l /Library/LaunchAgents/com.remote.host.login.plist "/Library/Application Support/Remote"
 fi
 go test -count=1 -v -timeout 12m -run TestInstalledHost ./internal/e2e
@@ -94,6 +111,11 @@ fi
 echo "== uninstall"
 "$exe" uninstall host || result=1
 if [ -e /Library/LaunchAgents/com.remote.host.login.plist ]; then echo "the part for the sign-in screen is still there"; result=1; fi
+if [ "$RUNNER_OS" = Windows ]; then
+  [ "$(fast)" = 1 ] || { echo "fast startup was not put back: $(fast)"; result=1; }
+elif [ "$(womp)" = 1 ]; then
+  echo "wake for network access was not put back"; result=1
+fi
 kill %1
 [ -n "${failed:-}" ] && result=1
 exit $result

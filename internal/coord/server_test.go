@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/xyt10/remote/internal/key"
+	"github.com/xyt10/remote/internal/wol"
 )
 
 func register(t *testing.T, h http.Handler, priv key.Private, name string, eps []string, tamper func(*RegisterRequest)) int {
@@ -61,6 +62,7 @@ func TestRegisterSignatureCoversFields(t *testing.T) {
 		func(r *RegisterRequest) { r.Endpoints = []string{"6.6.6.6:6"} },
 		func(r *RegisterRequest) { r.Host = false },
 		func(r *RegisterRequest) { r.OS = "windows" },
+		func(r *RegisterRequest) { r.Wake = []wol.Addr{{MAC: "02:00:00:00:00:01", Net: "10.0.0.0/8"}} },
 	} {
 		if c := register(t, h, a, "pc", []string{"1.2.3.4:5"}, tamper); c != http.StatusUnauthorized {
 			t.Fatalf("tampered request accepted: %d", c)

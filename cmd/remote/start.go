@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -160,8 +161,18 @@ func (s *starter) handler() http.Handler {
 	api("POST /api/host/install", func(r *http.Request) (any, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		var opts struct {
+			NoWake bool `json:"no_wake"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<16)).Decode(&opts); err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
 		c := loadJoinConfig()
-		if err := runInstall([]string{"host", "-control", c.Control, "-authkey", c.AuthKey}); err != nil {
+		args := []string{"host", "-control", c.Control, "-authkey", c.AuthKey}
+		if opts.NoWake {
+			args = append(args, "-no-wake")
+		}
+		if err := runInstall(args); err != nil {
 			return nil, err
 		}
 		for i := 0; i < 40 && !answers(r.Context(), hostAdmin); i++ {

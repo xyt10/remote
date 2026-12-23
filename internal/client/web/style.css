@@ -30,6 +30,9 @@ h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacin
 .tag { display: inline-block; font-size: 11.5px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
 .tag.direct { color: var(--ok); border-color: rgba(60,207,142,.35); }
 .tag.relay { color: var(--warn); border-color: rgba(240,180,76,.35); }
+.tag.wake { color: var(--accent); border-color: rgba(95,178,255,.4); }
+.wake-note { color: var(--muted); font-size: 13.5px; margin: 14px 0 0; }
+.wake-note.bad { color: var(--warn); }
 .empty { color: var(--muted); }
 
 .settings { margin-top: 36px; }

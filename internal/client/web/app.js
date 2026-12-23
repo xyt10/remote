@@ -42,6 +42,7 @@ async function refreshPeers() {
     $('#self').innerHTML = s && s.name ? `本机 <b>${esc(s.name)}</b> · ${esc(s.ip)}` : '正在加入网络…';
     const hosts = (data.peers || []).filter((p) => p.host);
     $('#empty').hidden = hosts.length > 0;
+    waker.look(hosts);
     const box = $('#hosts');
     box.replaceChildren(...hosts.map(hostCard));
   } catch (e) {
@@ -51,15 +52,63 @@ async function refreshPeers() {
 function hostCard(p) {
   const b = document.createElement('button');
   b.className = 'host';
-  b.disabled = !p.online;
+  const waking = waker.waiting.has(p.name);
+  const canWake = !p.online && !!p.wake?.length;
+  b.disabled = !p.online && (!canWake || waking);
   const path = !p.online ? '' : p.path && p.path.direct
     ? `<span class="tag direct">直连 ${Math.round(p.path.latency / 1e6)} ms</span>`
     : `<span class="tag">可连接</span>`;
   b.innerHTML = `<div class="name"><span class="dot ${p.online ? 'on' : ''}"></span>${esc(p.name)}</div>
-    <div class="meta">${esc(p.ip)} · ${esc(osName(p.os))}</div><div>${p.online ? path : '<span class="tag">离线</span>'}</div>`;
-  b.onclick = () => startSession(p.name);
+    <div class="meta">${esc(p.ip)} · ${esc(osName(p.os))}</div><div>${p.online ? path : waking ? `<span class="tag wake">正在唤醒… ${waker.seconds(p.name)} 秒</span>`
+    : '<span class="tag">离线</span>' + (canWake ? ` <span class="tag wake">${p.os === 'darwin' ? '点击唤醒' : '点击开机'}</span>` : '')}</div>`;
+  if (canWake) b.title = '通过网络唤醒这台主机（睡眠，或者关机且主板支持）';
+  b.onclick = () => (p.online ? startSession(p.name) : waker.wake(p));
   return b;
 }
+// ---------- waking hosts (Wake-on-LAN) ----------
+const waker = {
+  waiting: new Map(), // host name -> when it was called
+  LIMIT: 180e3,
+  seconds(name) { return Math.round((Date.now() - this.waiting.get(name)) / 1000); },
+  say(text, bad) {
+    const n = $('#wakeNote');
+    n.textContent = text; n.hidden = !text; n.classList.toggle('bad', !!bad);
+  },
+  async wake(p) {
+    this.waiting.set(p.name, Date.now());
+    this.say(`正在唤醒 ${p.name}…`);
+    refreshPeers();
+    try {
+      const r = await fetch('/api/wake?' + qs({ host: p.name }), { method: 'POST', headers: { 'X-Remote-Token': apiToken } });
+      if (!r.ok) throw new Error('没能发出唤醒信号：' + (await r.text()).trim());
+      const d = await r.json();
+      if (!d.reached) {
+        throw new Error(`没有设备能唤醒 ${p.name}：唤醒信号只能从它所在的局域网里发出，那里要有一台开着的、加入了网络的设备。`);
+      }
+      const from = [...(d.here ? ['本机'] : []), ...(d.coordinator ? ['协调服务器'] : []), ...(d.via || [])].join('、');
+      if (this.waiting.has(p.name)) this.say(`已从 ${from} 发出唤醒信号，正在等 ${p.name} 上线。从睡眠中醒来要几秒，开机要一两分钟。`);
+    } catch (e) {
+      this.waiting.delete(p.name);
+      this.say(e.message, true);
+    }
+    refreshPeers();
+  },
+  // look is called with every new list of hosts.
+  look(hosts) {
+    for (const [name, since] of this.waiting) {
+      const p = hosts.find((h) => h.name === name);
+      if (p?.online) {
+        this.waiting.delete(name);
+        this.say(`${name} 已上线，点一下就能连接。`);
+      } else if (Date.now() - since > this.LIMIT) {
+        this.waiting.delete(name);
+        this.say(`${name} 没有反应。请检查它的网线和电源，以及网络唤醒设置：` + (p?.os === 'darwin'
+          ? 'Mac 只能从睡眠中唤醒，关机后不行；笔记本要接着电源。'
+          : '关机后也要能唤醒的话，主板 BIOS 里的 Wake on LAN 要打开。'), true);
+      }
+    }
+  },
+};
 const osName = (o) => ({ windows: 'Windows', linux: 'Linux', darwin: 'macOS' }[o] || o || '');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 

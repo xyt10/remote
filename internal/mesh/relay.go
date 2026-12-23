@@ -49,15 +49,18 @@ func (r *relayClient) Send(dst key.Public, b []byte) {
 	}
 }
 
-func (r *relayClient) run(ctx context.Context) {
+// run stays connected until ctx ends. live is for one connection: it ends
+// when the computer has slept, as the connection is most likely dead then.
+func (r *relayClient) run(ctx context.Context, live func() context.Context) {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		start := time.Now()
-		err := r.session(ctx)
+		lctx := live()
+		err := r.session(lctx)
 		if ctx.Err() != nil {
 			return
 		}
-		if time.Since(start) > time.Minute {
+		if time.Since(start) > time.Minute || lctx.Err() != nil {
 			backoff = time.Second
 		}
 		r.logf("relay: disconnected: %v (retry in %v)", err, backoff)
