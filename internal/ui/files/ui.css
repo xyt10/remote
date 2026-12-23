@@ -1,0 +1,106 @@
+/* The look shared by the start page, the client and the admin page.
+
+   Every computer is drawn as a monitor: its screen is lit when the computer
+   can be reached and dark when it cannot. Amber therefore means "on", and is
+   used only for lit screens and for the one button that turns something on. */
+
+@font-face {
+  font-family: "Archivo Remote";
+  src: url(archivo.woff2) format("woff2");
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+  unicode-range: U+20-7E, U+A0-FF; /* Chinese text keeps its own punctuation */
+}
+
+:root {
+  --wall: #dde6e3; --panel: #eef3f1; --line: #bccbc8;
+  --ink: #14313a; --muted: #4a666b; --link: #0b6470;
+  --ok: #17734a; --bad: #a8332a;
+  --field: #fff;
+  --bezel: #14313a; --dark: #1f434d; --on-dark: #edf3f0; --on-dark-muted: #b3c9ca;
+  --lit: #f4b63f; --lit-hover: #ffc65a; --on-lit: #2a1d00; --on-lit-muted: #54400d;
+  --sans: "Archivo Remote", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --wall: #17353e; --panel: #20444e; --line: #3a606a;
+    --ink: #edf3f0; --muted: #a9c1c3; --link: #8fd3d6;
+    --ok: #6fd6a4; --bad: #ffa594;
+    --field: #122b33;
+    --bezel: #081a20; --dark: #102a32;
+    color-scheme: dark;
+  }
+}
+
+*, ::before, ::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--wall); color: var(--ink); font: 15px/1.6 var(--sans); }
+h1, h2, h3, p { margin: 0; }
+h2 { font-size: 19px; line-height: 1.35; font-weight: 650; }
+h3 { font-size: 18px; line-height: 1.4; font-weight: 650; }
+a { color: var(--link); }
+code { font: 13px var(--mono); overflow-wrap: anywhere; }
+:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
+.muted { color: var(--muted); }
+.err { color: var(--bad); white-space: pre-line; }
+.err:empty { display: none; }
+
+/* ---------- top of the page ---------- */
+.top { display: flex; align-items: center; justify-content: space-between; gap: 8px 24px; flex-wrap: wrap; }
+.brand { display: flex; align-items: center; gap: 10px; font-size: 21px; font-weight: 700; font-stretch: 118%; letter-spacing: -.01em; }
+.brand img { width: 28px; height: 28px; }
+.self { color: var(--muted); font-size: 14px; }
+.self b { color: var(--ink); font-weight: 600; }
+
+/* ---------- a computer ---------- */
+.monitor { position: relative; display: block; width: 100%; padding: 0 0 27px; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+.monitor::before { content: ""; position: absolute; bottom: 5px; left: 50%; width: 46px; height: 24px; margin-left: -23px; background: var(--bezel); }
+.monitor::after { content: ""; position: absolute; bottom: 0; left: 50%; width: 116px; height: 6px; margin-left: -58px; border-radius: 6px 6px 0 0; background: var(--bezel); }
+.glass { position: relative; z-index: 1; display: flex; flex-direction: column; justify-content: space-between; gap: 14px; min-height: 178px;
+  padding: 13px 16px 14px; border: 8px solid var(--bezel); border-radius: 13px; background: var(--dark); color: var(--on-dark);
+  transition: background-color .7s ease-out, color .5s ease-out; }
+.glass > * { min-width: 0; }
+.glass-top { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--on-dark-muted); font-variant-numeric: tabular-nums; }
+.glass-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+  font-size: 25px; line-height: 1.15; font-weight: 650; font-stretch: 112%; letter-spacing: -.015em; }
+.glass-say { display: flex; align-items: center; gap: 7px; margin-top: 6px; font-size: 14px; color: var(--on-dark-muted); }
+.monitor.on .glass { background: var(--lit); color: var(--on-lit); }
+.monitor.on :is(.glass-top, .glass-say) { color: var(--on-lit-muted); }
+.pin { font-size: 52px; line-height: 1; font-weight: 700; font-stretch: 118%; letter-spacing: .16em; font-variant-numeric: tabular-nums; }
+
+/* ---------- buttons and fields ---------- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 38px; padding: 7px 16px;
+  font: 500 14.5px/1.4 var(--sans); color: var(--ink); background: transparent; border: 1.5px solid var(--line); border-radius: 9px; cursor: pointer; }
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--lit); border-color: var(--lit); color: var(--on-lit); font-weight: 650; }
+.btn.primary:hover { background: var(--lit-hover); border-color: var(--lit-hover); }
+.btn.danger { color: var(--bad); }
+.btn:disabled { opacity: .55; cursor: default; }
+.btn-link { padding: 0; border: 0; background: none; font: inherit; color: var(--link); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.field { display: block; font-size: 14px; color: var(--muted); }
+.field > :is(input, select) { display: block; width: 100%; margin-top: 6px; }
+.input { min-height: 40px; padding: 8px 12px; font: 15px var(--sans); color: var(--ink); background: var(--field); border: 1.5px solid var(--line); border-radius: 9px; }
+.input:focus-visible { outline-offset: -1px; }
+.check { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+input[type=checkbox] { width: 18px; height: 18px; margin: 3px 0 0; flex: none; accent-color: var(--link); }
+input[type=range] { accent-color: var(--link); }
+details > summary { cursor: pointer; color: var(--link); }
+
+/* ---------- dialogs ---------- */
+dialog { width: min(440px, calc(100vw - 32px)); padding: 26px 28px; color: var(--ink); background: var(--panel); border: 0; border-radius: 15px; box-shadow: 0 18px 60px rgb(0 0 0 / .4); }
+dialog::backdrop { background: rgb(8 26 32 / .62); }
+dialog p { margin-top: 8px; overflow-wrap: anywhere; }
+.actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 22px; }
+.actions .btn-link { margin-right: auto; }
+
+/* ---------- icons ---------- */
+.i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { transition: none !important; animation: none !important; }
+}

@@ -4,101 +4,141 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Remote</title>
+<link rel="icon" href="ui/icon.svg">
+<link rel="stylesheet" href="ui/ui.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<svg hidden>
+  <symbol id="i-power" viewBox="0 0 20 20"><path d="M10 2.5v7M6 4.9a6.4 6.4 0 1 0 8 0"/></symbol>
+  <symbol id="i-keys" viewBox="0 0 20 20"><rect x="1.8" y="4.5" width="16.4" height="11" rx="2"/><path d="M5 8h.01M8.3 8h.01M11.7 8h.01M15 8h.01M6.5 12h7"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 20 20"><path d="M2 15V5.5A1.5 1.5 0 0 1 3.5 4H7.5l2 2.3h7A1.5 1.5 0 0 1 18 7.8V15a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 2 15z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 20 20"><path d="M11.5 2.5H6A1.5 1.5 0 0 0 4.5 4v12A1.5 1.5 0 0 0 6 17.5h8a1.5 1.5 0 0 0 1.5-1.5V6.5zM11.5 2.5v4h4"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 20 20"><path d="M7 4H5.5A1.5 1.5 0 0 0 4 5.5v10.5a1.5 1.5 0 0 0 1.5 1.5h9a1.5 1.5 0 0 0 1.5-1.5V5.5A1.5 1.5 0 0 0 14.5 4H13"/><rect x="7" y="2.3" width="6" height="3.4" rx="1"/></symbol>
+  <symbol id="i-mouse" viewBox="0 0 20 20"><rect x="5" y="2" width="10" height="16" rx="5"/><path d="M10 5.5v3"/></symbol>
+  <symbol id="i-stats" viewBox="0 0 20 20"><path d="M3.5 16.5v-5M10 16.5v-13M16.5 16.5v-8"/></symbol>
+  <symbol id="i-full" viewBox="0 0 20 20"><path d="M3 7.5V3h4.5M12.5 3H17v4.5M17 12.5V17h-4.5M7.5 17H3v-4.5"/></symbol>
+  <symbol id="i-up" viewBox="0 0 20 20"><path d="M10 16V4.5M5 9l5-5 5 5"/></symbol>
+  <symbol id="i-home" viewBox="0 0 20 20"><path d="M3 9.5 10 3.5l7 6M5 8.5V16.5h10V8.5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 20 20"><rect x="4" y="9" width="12" height="8.5" rx="1.8"/><path d="M6.7 9V6a3.3 3.3 0 0 1 6.6 0v3"/></symbol>
+  <symbol id="i-text" viewBox="0 0 20 20"><path d="M4 6V4h12v2M10 4v12M7.5 16h5"/></symbol>
+</svg>
+
 <main id="home">
   <header class="top">
-    <div class="brand"><span class="mark" aria-hidden="true"></span>Remote</div>
+    <h1 class="brand"><img src="ui/icon.svg" alt="">Remote</h1>
     <div class="self" id="self">正在加入网络…</div>
   </header>
 
-  <section class="hosts-wrap">
-    <h2>主机</h2>
+  <section aria-label="主机">
     <div id="hosts" class="hosts"></div>
+    <div class="empty" id="empty" hidden>
+      <h2>还没有可以连接的电脑</h2>
+      <p>在要被控制的电脑上打开 Remote，点“安装”，它就会出现在这里。</p>
+      <p class="muted">习惯用命令行的话，在那台电脑上运行 <code>remote install host</code>。</p>
+    </div>
     <p class="wake-note" id="wakeNote" role="status" hidden></p>
-    <p class="empty" id="empty" hidden>网络里还没有主机。在要被连接的电脑上运行 <code>remote host</code>。</p>
   </section>
 
   <section class="settings">
-    <h2>串流设置</h2>
-    <div class="grid">
-      <label>分辨率
-        <select id="res">
-          <option value="0x0">主机原生</option>
+    <h2>画面和声音</h2>
+    <p class="muted">下次连接时生效。</p>
+    <div class="fields">
+      <label class="field">分辨率
+        <select id="res" class="input">
+          <option value="0x0">和主机一样</option>
           <option value="3840x2160">3840 × 2160</option>
           <option value="2560x1440">2560 × 1440</option>
           <option value="1920x1080">1920 × 1080</option>
           <option value="1280x720">1280 × 720</option>
         </select>
       </label>
-      <label>帧率
-        <select id="fps"><option>30</option><option>60</option><option>90</option><option>120</option></select>
+      <label class="field">帧率
+        <select id="fps" class="input"><option value="30">30 帧/秒</option><option value="60">60 帧/秒</option><option value="90">90 帧/秒</option><option value="120">120 帧/秒</option></select>
       </label>
-      <label>码率 <output id="bitrateOut"></output>
+      <label class="field">编码
+        <select id="codec" class="input"><option value="h264">H.264（推荐）</option><option value="jpeg">JPEG（兼容模式）</option></select>
+      </label>
+      <label class="field">码率 <output id="bitrateOut"></output>
         <input id="bitrate" type="range" min="2" max="100" step="1">
       </label>
-      <label>编码
-        <select id="codec"><option value="h264">H.264（推荐）</option><option value="jpeg">JPEG（兼容模式）</option></select>
-      </label>
-      <label class="check"><input id="audio" type="checkbox"> 串流声音</label>
-      <label class="check"><input id="relmouse" type="checkbox"> 游戏鼠标模式（锁定指针）</label>
+      <label class="check"><input id="audio" type="checkbox"> 播放主机的声音</label>
+      <label class="check"><input id="relmouse" type="checkbox"> 游戏鼠标（锁定指针）</label>
     </div>
   </section>
 
-  <footer class="hint">串流中快捷键：<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+
-    <kbd>Q</kbd> 断开 · <kbd>S</kbd> 统计 · <kbd>M</kbd> 鼠标模式 · <kbd>X</kbd> 全屏</footer>
+  <section class="hotkeys">
+    <h2>连接后的快捷键</h2>
+    <p>按住 <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Shift</kbd>，再按：</p>
+    <dl>
+      <div><dt><kbd>Q</kbd></dt><dd>断开</dd></div>
+      <div><dt><kbd>X</kbd></dt><dd>全屏</dd></div>
+      <div><dt><kbd>M</kbd></dt><dd>切换鼠标</dd></div>
+      <div><dt><kbd>S</kbd></dt><dd>统计</dd></div>
+    </dl>
+  </section>
 </main>
 
 <div id="stream" hidden>
   <canvas id="screen"></canvas>
-  <div class="bar" id="bar">
+  <button id="barGrip" class="grip" aria-label="显示工具栏"></button>
+  <div class="bar" id="bar" role="toolbar" aria-label="串流工具栏">
     <span id="streamName"></span>
-    <span class="spacer"></span>
-    <button id="btnKeys" title="发送快捷键、锁定主机、输入文字" hidden>快捷键 ▾</button>
-    <select id="display" title="要看的显示器" hidden></select>
-    <button id="btnFiles" title="浏览、下载主机上的文件，或上传文件（也可以直接把文件拖到画面上）" hidden>文件</button>
-    <button id="btnClip" title="把本机剪贴板发送到主机（Chrome / Edge 会自动双向同步）" hidden>剪贴板</button>
-    <button id="btnMouse" title="Ctrl+Alt+Shift+M">鼠标：绝对</button>
-    <button id="btnStats" title="Ctrl+Alt+Shift+S">统计</button>
-    <button id="btnFull" title="Ctrl+Alt+Shift+X">全屏</button>
-    <button id="btnQuit" class="danger" title="Ctrl+Alt+Shift+Q">断开</button>
+    <select id="display" title="要看的显示器" aria-label="要看的显示器" hidden></select>
+    <button id="btnKeys" title="发送快捷键、锁定主机、输入文字" hidden><svg class="i"><use href="#i-keys"/></svg><span>快捷键</span></button>
+    <button id="btnFiles" title="浏览、下载主机上的文件，或上传文件（也可以直接把文件拖到画面上）" hidden><svg class="i"><use href="#i-folder"/></svg><span>文件</span></button>
+    <button id="btnClip" title="把本机剪贴板发送到主机（Chrome / Edge 会自动双向同步）" hidden><svg class="i"><use href="#i-clip"/></svg><span>剪贴板</span></button>
+    <button id="btnMouse" title="Ctrl+Alt+Shift+M"><svg class="i"><use href="#i-mouse"/></svg><span id="mouseMode">普通鼠标</span></button>
+    <button id="btnStats" title="Ctrl+Alt+Shift+S"><svg class="i"><use href="#i-stats"/></svg><span>统计</span></button>
+    <button id="btnFull" title="Ctrl+Alt+Shift+X"><svg class="i"><use href="#i-full"/></svg><span>全屏</span></button>
+    <button id="btnQuit" class="quit" title="Ctrl+Alt+Shift+Q"><svg class="i"><use href="#i-power"/></svg><span>断开</span></button>
   </div>
   <div class="keys-menu" id="keysMenu" hidden></div>
   <div class="stats" id="stats" hidden></div>
-  <div class="status" id="status"></div>
+  <div class="status" id="status" role="status"></div>
   <div class="notice" id="notice" hidden></div>
-  <div class="toast" id="toast" hidden></div>
+  <div class="toast" id="toast" role="status" hidden></div>
 </div>
 
-<dialog id="pinDialog">
+<dialog id="pinDialog" aria-labelledby="pinTitle">
   <form method="dialog" id="pinForm">
-    <h3>与 <span id="pinHost"></span> 配对</h3>
-    <p>主机的屏幕上会弹出一个 4 位 PIN（也能在主机的管理页 <code>http://127.0.0.1:47990</code> 看到）。在这里输入它：</p>
-    <input id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}" required>
-    <p class="err" id="pinErr"></p>
+    <h3 id="pinTitle">输入 <span id="pinHost"></span> 屏幕上的 PIN</h3>
+    <p class="muted">那台电脑上会弹出 4 位数字。没看到的话，在那台电脑上打开 <code>http://127.0.0.1:47990</code>。只有第一次连接要输入。</p>
+    <input id="pin" class="input" aria-label="PIN" inputmode="numeric" autocomplete="one-time-code" maxlength="4" pattern="[0-9]{4}" required>
+    <p class="err" id="pinErr" role="alert"></p>
     <div class="actions">
-      <button type="button" id="pinCancel">取消</button>
-      <button type="button" id="pinNew">换一个 PIN</button>
-      <button type="submit" class="primary">配对</button>
+      <button type="button" class="btn-link" id="pinNew">换一个 PIN</button>
+      <button type="button" class="btn" id="pinCancel">取消</button>
+      <button type="submit" class="btn primary">配对</button>
     </div>
   </form>
 </dialog>
 
-<dialog id="filesDialog" class="files">
+<dialog id="askDialog" aria-labelledby="askTitle">
+  <form method="dialog" id="askForm">
+    <h3 id="askTitle"></h3>
+    <p class="muted" id="askText"></p>
+    <input id="askInput" class="input" autocomplete="off" spellcheck="false" aria-labelledby="askTitle">
+    <div class="actions">
+      <button type="button" class="btn" id="askCancel">取消</button>
+      <button type="submit" class="btn primary" id="askOK"></button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="filesDialog" class="files" aria-labelledby="filesTitle">
   <div class="fhead">
-    <h3>主机文件</h3>
-    <span class="spacer"></span>
-    <button type="button" id="filesUpload">上传到此文件夹</button>
-    <button type="button" id="filesClose">关闭</button>
+    <h3 id="filesTitle">主机上的文件</h3>
+    <button type="button" class="btn primary" id="filesUpload">上传到这里</button>
+    <button type="button" class="btn" id="filesClose">关闭</button>
   </div>
   <div class="fpath">
-    <button type="button" id="filesUp" title="上一级">↑</button>
-    <button type="button" id="filesHome" title="主目录">⌂</button>
-    <code id="filesPath"></code>
+    <button type="button" class="btn" id="filesUp" title="上一级" aria-label="上一级"><svg class="i"><use href="#i-up"/></svg></button>
+    <button type="button" class="btn" id="filesHome" title="主目录" aria-label="主目录"><svg class="i"><use href="#i-home"/></svg></button>
+    <span class="fwhere" id="filesPath"></span>
   </div>
   <div class="flist" id="filesList"></div>
-  <div class="fstatus" id="filesStatus"></div>
+  <div class="fstatus" id="filesStatus" role="status"></div>
   <input type="file" id="filesInput" multiple hidden>
 </dialog>
 

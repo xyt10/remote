@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/xyt10/remote/internal/ui"
 )
 
 // The start page: what a double click on the program opens. It joins the
@@ -126,6 +128,7 @@ func (s *starter) handler() http.Handler {
 		w.Header().Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
 		w.Write(startPage)
 	})
+	mux.Handle("GET /ui/", ui.Handler())
 	api := func(path string, f func(r *http.Request) (any, error)) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			// The token is in the page's URL fragment, so no other page and

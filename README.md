@@ -89,7 +89,7 @@ remote client -control 'http://1.2.3.4:7470#密钥'
 |---|---|
 | `Ctrl+Alt+Shift+Q` | 断开 |
 | `Ctrl+Alt+Shift+S` | 显示/隐藏统计（路径、延迟、码率、FEC 修复数…） |
-| `Ctrl+Alt+Shift+M` | 切换鼠标模式：绝对（办公）/ 锁定指针的相对模式（游戏） |
+| `Ctrl+Alt+Shift+M` | 切换普通鼠标（办公）和锁定指针的游戏鼠标 |
 | `Ctrl+Alt+Shift+X` | 全屏（全屏时 Chrome/Edge 会锁定键盘，Win 键、Esc 也能传过去） |
 
 连接断开（网络切换、主机重启）时画面会停在最后一帧，并在两分钟内自动重连。
@@ -130,22 +130,22 @@ remote client -control 'http://1.2.3.4:7470#密钥'
 
 ## 串流时能做什么
 
-除了看画面、用键鼠手柄控制，串流页面顶部的工具栏（鼠标移到最上面出现）还有这些常见远控软件都有的功能：
+除了看画面、用键鼠手柄控制，串流页面顶部的工具栏（鼠标移到最上面出现；手机和平板上点一下画面顶端的小横条）还有这些常见远控软件都有的功能：
 
 | 功能 | 怎么用 | 说明 |
 |---|---|---|
 | **剪贴板同步** | 自动 | 两边复制的文字会同步到对方。Chrome / Edge 第一次会问是否允许读取剪贴板，允许后双向自动同步；Safari / Firefox 不允许网页在后台读剪贴板，主机→本机仍是自动的，本机→主机要点一下工具栏的"剪贴板"。只同步文字，最大 512 KB。 |
 | **文件传输** | 工具栏"文件"，或直接把文件拖到画面上 | 浏览主机上的文件夹（Windows 从"此电脑"的各个盘开始），点文件即下载到本机；"上传到此文件夹"或拖进文件列表，上传到正在看的文件夹；拖到画面上，上传到主机的"下载"文件夹。同名文件不会被覆盖，会自动改名。 |
 | **多显示器** | 工具栏的显示器下拉框（主机有多块屏时出现） | 随时切换要看的屏幕，鼠标位置自动对应到那块屏；每台主机记住上次的选择。 |
-| **快捷键** | 工具栏"快捷键 ▾" | 按主机系统列出浏览器里按不出来的组合键：Windows 的 Win、Alt+Tab、Win+D、Ctrl+Shift+Esc、Alt+F4、Win+Shift+S 等；Mac 的 ⌘空格、⌘Tab、调度中心、强制退出、截图等；Linux 的 Super、Alt+Tab、Ctrl+Alt+T 等。 |
+| **快捷键** | 工具栏"快捷键" | 按主机系统列出浏览器里按不出来的组合键：Windows 的 Win、Alt+Tab、Win+D、Ctrl+Shift+Esc、Alt+F4、Win+Shift+S 等；Mac 的 ⌘空格、⌘Tab、调度中心、强制退出、截图等；Linux 的 Super、Alt+Tab、Ctrl+Alt+T 等。 |
 | **锁定主机** | 快捷键菜单里的"锁定主机屏幕" | Win+L 这类系统保留的组合键没法远程按，所以由主机直接调用系统锁屏（Windows `LockWorkStation`、Mac ⌃⌘Q、Linux `loginctl`）。 |
 | **Ctrl+Alt+Del** | 快捷键菜单（Windows 主机装成服务时出现） | 普通程序没法模拟这个组合键，由系统服务发送。 |
-| **输入文本** | 快捷键菜单里的"输入文本…" | 把一段文字按字符发过去，不受主机的键盘布局和输入法影响，适合输密码、输中文。 |
+| **输入文字** | 快捷键菜单里的"输入文字…" | 把一段文字按字符发过去，不受主机的键盘布局和输入法影响，适合输密码、输中文。 |
 | **媒体键** | 直接按 | 音量、静音、播放/暂停、上一首/下一首在 Windows、Mac、Linux 主机上都能用（Mac 上走系统的媒体键事件）。 |
 
 ## 远程开机
 
-主机睡着或关机以后，在客户端里显示为"离线 · 点击开机"。点一下就会发出网络唤醒信号（Wake-on-LAN），上线后会提示。命令行是：
+主机睡着或关机以后，在客户端里显示为"离线，点击开机"。点一下就会发出网络唤醒信号（Wake-on-LAN），上线后会提示。命令行是：
 
 ```bash
 remote wake home-pc
@@ -284,7 +284,7 @@ remote wake home-pc
 ### Linux 主机
 
 - **剪贴板**：需要装 `xclip` 或 `xsel`（X11），或 `wl-clipboard`（Wayland），比如 `sudo apt install xclip`。
-- **输入文本**（快捷键菜单里）：需要装 `xdotool`；没装时菜单里不显示这一项。
+- **输入文字**（快捷键菜单里）：需要装 `xdotool`；没装时菜单里不显示这一项。
 - **多显示器**：默认像以前一样抓整个 X 屏幕（所有显示器拼在一起），也可以在串流页面里只看其中一块。
 - **uinput 权限**：运行主机的用户要能写 `/dev/uinput`。`remote setup` 会加一条 udev 规则（`TAG+="uaccess"`，让当前在本机图形界面登录的用户可用，和 Steam 的做法一样），需要 sudo 密码。也可以手动 `sudo setfacl -m u:$USER:rw /dev/uinput`。
 
@@ -318,6 +318,7 @@ remote uninstall host
 | ViGEmBus 1.22 | Windows | 虚拟 Xbox 360 手柄驱动 | BSD 3-Clause | [nefarius/ViGEmBus](https://github.com/nefarius/ViGEmBus)（校验 SHA-256） |
 | BlackHole 2ch | macOS | 回环声卡驱动（只有 macOS 12 及更早需要） | GPL v3 | [existential.audio](https://existential.audio/blackhole/) |
 
+- 界面用的英文字体 [Archivo](https://github.com/Omnibus-Type/Archivo)（SIL OFL 1.1）直接放在仓库里（`internal/ui/files`），许可证也在 `remote licenses` 里。
 - 程序因此会变大：Windows / Linux 约 60–80 MB，macOS 约 30–40 MB。第一次用到时解压到用户缓存目录（按 SHA-256 校验），以后直接用。
 - 它们都是独立的程序（ffmpeg 作为子进程调用，驱动只运行安装程序），你自己的代码不受 GPL 影响。但**分发发布版时**要附上它们的许可证（`dist/THIRD_PARTY_NOTICES-*.txt`，也可以用 `remote licenses` 查看），并按 GPL 让拿到程序的人能获得对应的 FFmpeg / BlackHole 源码。
 - 下载缓存在 `.cache/deps`，删掉它就会取最新的 ffmpeg。`BUNDLE=0 ./scripts/build.sh` 编不带内置程序的小版本；各个下载地址都可以用环境变量换掉（见 `scripts/deps.sh`）。
@@ -355,6 +356,7 @@ internal/disco      打洞用的签名小消息（ping / pong / call-me-maybe / 
 internal/coord      协调服务器：登记、网络图、地址发现、中继
 internal/mesh       节点：magicsock（选路）、中继客户端、钉死公钥的 TLS、QUIC
 internal/stream     串流协议：控制消息、视频分片 + Reed-Solomon FEC、输入事件
+internal/ui         三个本地网页（设置页、客户端、主机管理页）共用的样式、图标和字体
 internal/host       主机：ffmpeg 抓屏编码、FLV/Ogg 拆包、JPEG 兜底、配对、键鼠注入、管理页
 internal/wol        远程开机：魔术包、网卡地址
 internal/client     客户端：会话桥接 + 网页（web/）

@@ -23,6 +23,7 @@ import (
 	"github.com/xyt10/remote/internal/coord"
 	"github.com/xyt10/remote/internal/mesh"
 	"github.com/xyt10/remote/internal/stream"
+	"github.com/xyt10/remote/internal/ui"
 )
 
 //go:embed web
@@ -45,6 +46,7 @@ func (c *Client) Handler() http.Handler {
 	mux := http.NewServeMux()
 	sub, _ := fs.Sub(webFS, "web")
 	mux.Handle("/", http.FileServer(http.FS(sub)))
+	mux.Handle("/ui/", ui.Handler())
 	mux.HandleFunc("/api/peers", c.handlePeers)
 	mux.HandleFunc("/api/wake", c.handleWake)
 	mux.HandleFunc("/api/files/list", c.handleFileList)
