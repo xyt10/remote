@@ -38,6 +38,7 @@ type wakeCard struct {
 	Magic bool   `json:"magic"` // reacts to magic packets
 	Arm   bool   `json:"arm"`   // may wake the computer
 	Only  bool   `json:"only"`  // by nothing but magic packets
+	Ready bool   `json:"ready"` // can wake the computer now
 }
 
 const (
@@ -64,8 +65,7 @@ function Magic($card, $value) {
 `
 	wakeScriptOn = wakeScriptHead + `
 $done = @(foreach ($c in $cards) {
-  $r = [ordered]@{ id = $c.PnPDeviceID; name = $c.InterfaceDescription; magic = $false; arm = $false; only = $false }
-  $error1 = $null
+  $r = [ordered]@{ id = $c.PnPDeviceID; name = $c.InterfaceDescription; magic = $false; arm = $false; only = $false; ready = $false }
   try {
     $pm = Get-NetAdapterPowerManagement -Name ([Management.Automation.WildcardPattern]::Escape($c.Name)) -ErrorAction SilentlyContinue
     if ($pm -and "$($pm.WakeOnMagicPacket)" -eq 'Disabled') { Magic $c 'Enabled'; $r.magic = $true }
@@ -79,6 +79,7 @@ $done = @(foreach ($c in $cards) {
       Set-CimInstance -InputObject $arm -Property @{ Enable = $true }
       $r.arm = $true
     }
+    $r.ready = [bool]($arm -and ($arm.Enable -or $r.arm) -and -not ($pm -and "$($pm.WakeOnMagicPacket)" -eq 'Unsupported'))
   } catch { [Console]::Error.WriteLine("$($c.InterfaceDescription): $_") }
   $r
 })
@@ -97,6 +98,11 @@ foreach ($s in $saved) {
 `
 )
 
+// stderrOf gets what a script has complained about.
+var stderrOf = printStderr
+
+func printStderr(s string) { fmt.Println("  ", s) }
+
 func powershell(script string) ([]byte, error) {
 	dir, err := windows.GetSystemDirectory()
 	if err != nil {
@@ -112,7 +118,7 @@ func powershell(script string) ([]byte, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if msg := strings.TrimSpace(stderr.String()); msg != "" && !strings.HasPrefix(msg, "#< CLIXML") {
-		fmt.Println("  ", msg)
+		stderrOf(msg)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("powershell: %w", err)
@@ -157,17 +163,16 @@ func allowWake(state string) error {
 		}
 	}
 
-	out, err := powershell(wakeScriptOn)
+	cards, err := armCards("")
 	if err != nil {
 		return err
 	}
-	var cards []wakeCard
-	if err := json.Unmarshal(out, &cards); err != nil {
-		return fmt.Errorf("powershell: %w: %.200s", err, out)
-	}
-	restart := false
+	restart, ready := false, []string{}
 	for _, c := range cards {
 		restart = restart || c.Magic
+		if c.Ready {
+			ready = append(ready, c.Name)
+		}
 		if !c.Magic && !c.Arm && !c.Only {
 			continue
 		}
@@ -185,15 +190,36 @@ func allowWake(state string) error {
 	if err := save(); err != nil {
 		return err
 	}
-	if len(cards) == 0 {
-		return errors.New("没有找到网卡")
+	if len(ready) == 0 {
+		return errors.New("没有能唤醒这台电脑的网卡（没有这项功能，或者需要装网卡厂商的驱动）")
 	}
-	fmt.Println("  ✓ 远程开机：已允许网卡唤醒这台电脑，并关闭了「快速启动」（它会让关机后的网卡断电）")
+	fmt.Printf("  ✓ 远程开机：%s 可以唤醒这台电脑；「快速启动」已关闭（它会让关机后的网卡断电）\n", strings.Join(ready, "、"))
 	if restart {
 		fmt.Println("    网卡的设置在重启一次 Windows 之后生效。")
 	}
 	fmt.Println("    要在关机后也能唤醒，主板 BIOS 里的网络唤醒（Wake on LAN / PCI-E 唤醒）也要打开，这一项程序改不了。")
 	return nil
+}
+
+// armCards lets the network cards wake the computer. prelude goes in front
+// of the script.
+func armCards(prelude string) ([]wakeCard, error) {
+	out, err := powershell(prelude + wakeScriptOn)
+	if err != nil {
+		return nil, err
+	}
+	var cards []wakeCard
+	if err := json.Unmarshal(out, &cards); err != nil {
+		return nil, fmt.Errorf("powershell: %w: %.200s", err, out)
+	}
+	return cards, nil
+}
+
+// disarmCards undoes what armCards has done.
+func disarmCards(prelude string, cards []wakeCard) ([]byte, error) {
+	b, _ := json.Marshal(cards)
+	// Assigned first: this PowerShell hands an array on as one piece.
+	return powershell(prelude + "$saved = ConvertFrom-Json '" + strings.ReplaceAll(string(b), "'", "''") + "'\n" + wakeScriptOff)
 }
 
 // restoreWake puts back what allowWake has changed.
@@ -210,10 +236,7 @@ func restoreWake(state string) {
 		}
 	}
 	if len(saved.Cards) > 0 {
-		b, _ := json.Marshal(saved.Cards)
-		quoted := strings.ReplaceAll(string(b), "'", "''")
-		// Assigned first: this PowerShell hands an array on as one piece.
-		if _, err := powershell("$saved = ConvertFrom-Json '" + quoted + "'\n" + wakeScriptOff); err != nil {
+		if _, err := disarmCards("", saved.Cards); err != nil {
 			fmt.Println("  ✗ 没能还原网卡的唤醒设置:", err)
 			return
 		}

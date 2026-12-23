@@ -56,6 +56,14 @@ func warmUpEditor(t *testing.T) {
 }
 
 func openEditor(t *testing.T, ctx context.Context, file string) func() {
+	// The Notepad of Windows 11 opens the tabs again that it had when it was
+	// killed, and the text may end up in one of those.
+	tabs, _ := filepath.Glob(filepath.Join(os.Getenv("LOCALAPPDATA"), "Packages", "Microsoft.WindowsNotepad_*", "LocalState", "*State", "*.bin"))
+	for _, f := range tabs {
+		if err := os.Remove(f); err != nil {
+			t.Log(err)
+		}
+	}
 	cmd := exec.CommandContext(ctx, "notepad.exe", file)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
