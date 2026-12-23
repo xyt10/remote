@@ -75,13 +75,25 @@ func logf(t *testing.T) func(string, ...any) {
 	}
 }
 
+// freeAddr finds a port that is free for TCP and for UDP: the coordinator
+// uses both. Windows keeps whole ranges of either for itself.
 func freeAddr(t *testing.T) string {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	var err error
+	for range 50 {
+		var ln net.Listener
+		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			continue
+		}
+		var pc net.PacketConn
+		pc, err = net.ListenPacket("udp", ln.Addr().String())
+		ln.Close()
+		if err == nil {
+			pc.Close()
+			return ln.Addr().String()
+		}
 	}
-	defer ln.Close()
-	return ln.Addr().String()
+	t.Fatal(err)
+	return ""
 }
 
 func setup(t *testing.T, ctx context.Context, forceRelay bool, loss float64) (*host.Host, *recInjector, string) {
@@ -119,7 +131,11 @@ func setupWithCoord(t *testing.T, ctx context.Context, forceRelay bool, loss flo
 	addr := freeAddr(t)
 	srv := coord.NewServer("k", "")
 	srv.Logf = logf(t)
-	go srv.ListenAndServe(ctx, addr, "", "")
+	go func() {
+		if err := srv.ListenAndServe(ctx, addr, "", ""); err != nil {
+			srv.Logf("coord: %v", err)
+		}
+	}()
 	for i := 0; i < 100; i++ {
 		if c, err := net.Dial("tcp", addr); err == nil {
 			c.Close()

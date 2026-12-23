@@ -34,7 +34,7 @@ func TestWake(t *testing.T) {
 			t.Fatal(err)
 		}
 		done := make(chan struct{})
-		go func() { defer close(done); srv.ListenAndServe(cctx, addr, "", "") }()
+		go func() { defer close(done); srv.Logf("coord: ended: %v", srv.ListenAndServe(cctx, addr, "", "")) }()
 		waitFor(t, "the coordinator", func() bool {
 			r, err := http.Get(url + "/healthz")
 			if err == nil {

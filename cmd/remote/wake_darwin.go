@@ -23,8 +23,12 @@ var wakeMark = filepath.Join(loginDir, "womp-was-off")
 // not have it.
 func wompOnAC() (on, ok bool) {
 	out, _ := exec.Command("/usr/bin/pmset", "-g", "custom").Output()
+	return parseWomp(string(out))
+}
+
+func parseWomp(custom string) (on, ok bool) {
 	ac := false
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(custom, "\n") {
 		if !strings.HasPrefix(line, " ") {
 			ac = strings.HasPrefix(line, "AC Power")
 			continue

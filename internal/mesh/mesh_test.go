@@ -18,13 +18,25 @@ func startCoord(t *testing.T, ctx context.Context) string {
 	t.Helper()
 	srv := coord.NewServer("secret", "")
 	srv.Logf = testLogf(t)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	var addr string
+	for range 50 { // a port that is free for TCP and UDP
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr = ln.Addr().String()
+		pc, err := net.ListenPacket("udp", addr)
+		ln.Close()
+		if err == nil {
+			pc.Close()
+			break
+		}
 	}
-	addr := ln.Addr().String()
-	ln.Close()
-	go srv.ListenAndServe(ctx, addr, "", "")
+	go func() {
+		if err := srv.ListenAndServe(ctx, addr, "", ""); err != nil {
+			srv.Logf("coord: %v", err)
+		}
+	}()
 	for i := 0; i < 50; i++ {
 		if c, err := net.Dial("tcp", addr); err == nil {
 			c.Close()

@@ -51,7 +51,6 @@ const (
 	// that cannot be limited is left alone, unless it is wired.
 	wakeScriptHead = `
 $ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 $cards = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.PnPDeviceID -and $_.NdisPhysicalMedium -in 0, 9, 14 })
 function Setting($class, $id) {
@@ -108,12 +107,14 @@ func powershell(script string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Anything about progress would turn the error output into XML.
+	script = "$ProgressPreference = 'SilentlyContinue'\n" + script
 	var b []byte
 	for _, c := range utf16.Encode([]rune(script)) {
 		b = append(b, byte(c), byte(c>>8))
 	}
 	cmd := exec.Command(filepath.Join(dir, `WindowsPowerShell\v1.0\powershell.exe`),
-		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", base64.StdEncoding.EncodeToString(b))
+		"-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-ExecutionPolicy", "Bypass", "-EncodedCommand", base64.StdEncoding.EncodeToString(b))
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
