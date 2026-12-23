@@ -189,8 +189,11 @@ func (h *Host) Serve(ctx context.Context) error {
 	defer ln.Close()
 	defer h.input.Close()
 	go func() { <-ctx.Done(); ln.Close() }()
-	if h.cfg.Awake == AwakeAlways {
+	switch h.cfg.Awake {
+	case AwakeAlways:
 		defer keepReachable()()
+	case AwakeStream:
+		go h.stayUpWhenWoken(ctx)
 	}
 	// Say goodbye before the network goes, so the clients know at once.
 	var conns sync.WaitGroup
@@ -216,6 +219,28 @@ func (h *Host) Serve(ctx context.Context) error {
 		go func() { defer conns.Done(); h.serveConn(ctx, c) }()
 	}
 }
+
+// stayUpWhenWoken gives whoever woke this computer from afar the time to
+// connect. Windows would go back to sleep after two minutes, macOS after
+// less than one.
+func (h *Host) stayUpWhenWoken(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-h.node.Woken():
+		}
+		h.cfg.Logf("host: woken from afar, staying up for %v", wokenStay)
+		release := keepReachable()
+		select {
+		case <-ctx.Done():
+		case <-time.After(wokenStay):
+		}
+		release()
+	}
+}
+
+const wokenStay = 5 * time.Minute
 
 func (h *Host) features() []string {
 	var f []string

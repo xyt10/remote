@@ -41,6 +41,7 @@ const (
 type loginConfig struct {
 	State string   `json:"state"` // of the user's host: device key and pairings
 	Args  []string `json:"args"`
+	Wake  bool     `json:"wake"` // let the network wake this Mac
 }
 
 // loginOptions are the host's options that also hold on the sign-in screen.
@@ -80,14 +81,14 @@ func isTerminal(f *os.File) bool {
 
 // installLoginHost makes the host available on the sign-in screen, too.
 // exe is the installed program, args are those of the user's host.
-func installLoginHost(exe string, args []string) error {
+func installLoginHost(exe string, args []string, wake bool) error {
 	var o hostOpts
 	fs := hostFlagSet(&o)
 	fs.Init("host", flag.ContinueOnError)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	cfg := loginConfig{}
+	cfg := loginConfig{Wake: wake}
 	var err error
 	if cfg.State, err = filepath.Abs(o.nf.state); err != nil {
 		return err
@@ -171,6 +172,11 @@ func runInstallLogin(args []string) error {
 	if err := writeRootFile(filepath.Join(loginDir, "login.json"), b, 0o600); err != nil {
 		return err
 	}
+	if !cfg.Wake {
+		restoreWake()
+	} else if err := allowWake(); err != nil {
+		fmt.Println("  ✗ 没能打开「唤醒以供网络访问」（不影响其他功能）:", err)
+	}
 	// launchd starts it with the next sign-in screen.
 	return writeRootFile(loginPlist, []byte(fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -229,6 +235,7 @@ func runUninstallLogin() error {
 	if os.Geteuid() != 0 {
 		return errors.New("uninstall-login is run by `remote uninstall host`")
 	}
+	restoreWake()
 	return errors.Join(os.Remove(loginPlist), os.RemoveAll(loginDir))
 }
 
@@ -349,9 +356,9 @@ func diskLocked() bool {
 }
 
 // addLoginHost is the last step of `remote install host`.
-func addLoginHost(exe string, args []string) {
+func addLoginHost(exe string, args []string, wake bool) {
 	fmt.Println("要在没有人登录时（比如重启后停在登录界面）也能连上，需要一次管理员密码：")
-	if err := installLoginHost(exe, args); err != nil {
+	if err := installLoginHost(exe, args, wake); err != nil {
 		fmt.Printf("没有装上登录界面的部分（%v）：登录之后才能连上。以后可以再运行 remote install host。\n", err)
 		return
 	}

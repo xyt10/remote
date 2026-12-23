@@ -22,7 +22,11 @@ for target in $TARGETS; do
   if [ "$BUNDLE" != 0 ]; then
     echo "fetching bundled programs for $target"
     scripts/deps.sh "$os" "$arch" "$assets"
-    cp "$assets/NOTICE.txt" "dist/THIRD_PARTY_NOTICES-${os}-${arch}.txt"
+    {
+      cat "$assets/NOTICE.txt"
+      printf '\n\n===== Archivo (typeface) =====\n\n'
+      cat internal/ui/files/archivo-OFL.txt
+    } >"dist/THIRD_PARTY_NOTICES-${os}-${arch}.txt"
     tags=(-tags bundle)
   fi
   echo "building $out"

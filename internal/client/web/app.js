@@ -39,27 +39,98 @@ async function refreshPeers() {
     apiToken = data.token || apiToken;
     for (const p of data.peers || []) peerOS[p.name] = p.os;
     const s = data.self;
-    $('#self').innerHTML = s && s.name ? `本机 <b>${esc(s.name)}</b> · ${esc(s.ip)}` : '正在加入网络…';
+    $('#self').innerHTML = s && s.name ? `这台电脑：<b>${esc(s.name)}</b>（${esc(s.ip)}）` : '正在加入网络…';
     const hosts = (data.peers || []).filter((p) => p.host);
     $('#empty').hidden = hosts.length > 0;
-    const box = $('#hosts');
-    box.replaceChildren(...hosts.map(hostCard));
+    waker.look(hosts);
+    showHosts(hosts);
   } catch (e) {
-    $('#self').textContent = '本地客户端未响应';
+    $('#self').textContent = '客户端已经关闭，请重新打开 Remote';
   }
 }
-function hostCard(p) {
+// Cards stay in place between updates: the keyboard focus survives, and a
+// screen that lights up or goes dark is seen doing so.
+const cards = new Map(); // host key -> button
+function showHosts(hosts) {
+  const box = $('#hosts');
+  hosts.forEach((p, i) => {
+    let b = cards.get(p.key);
+    if (!b) cards.set(p.key, (b = newCard()));
+    fillCard(b, p);
+    if (box.children[i] !== b) box.insertBefore(b, box.children[i] || null);
+  });
+  const known = new Set(hosts.map((p) => p.key));
+  for (const [k, b] of cards) if (!known.has(k)) { b.remove(); cards.delete(k); }
+}
+function newCard() {
   const b = document.createElement('button');
-  b.className = 'host';
-  b.disabled = !p.online;
-  const path = !p.online ? '' : p.path && p.path.direct
-    ? `<span class="tag direct">直连 ${Math.round(p.path.latency / 1e6)} ms</span>`
-    : `<span class="tag">可连接</span>`;
-  b.innerHTML = `<div class="name"><span class="dot ${p.online ? 'on' : ''}"></span>${esc(p.name)}</div>
-    <div class="meta">${esc(p.ip)} · ${esc(osName(p.os))}</div><div>${p.online ? path : '<span class="tag">离线</span>'}</div>`;
-  b.onclick = () => startSession(p.name);
+  b.innerHTML = `<span class="glass"><span class="glass-top"><span class="os"></span><span class="ip"></span></span>
+    <span><span class="glass-name"></span><span class="glass-say">${icon('power')}<span class="say"></span></span></span></span>`;
   return b;
 }
+function fillCard(b, p) {
+  const waking = waker.waiting.has(p.name);
+  const canWake = !p.online && !!p.wake?.length;
+  const ms = Math.round((p.path?.latency || 0) / 1e6);
+  const say = p.online ? (p.path?.direct ? `可以连接，延迟 ${ms < 1 ? '不到 1' : ms} 毫秒` : '可以连接')
+    : waking ? `正在唤醒… ${waker.seconds(p.name)} 秒`
+    : canWake ? (p.os === 'darwin' ? '离线，点击唤醒' : '离线，点击开机') : '离线';
+  const set = (sel, text) => { const e = b.querySelector(sel); if (e.textContent !== text) e.textContent = text; };
+  set('.os', osName(p.os));
+  set('.ip', p.ip || '');
+  set('.glass-name', p.name);
+  set('.say', say);
+  b.querySelector('.i').toggleAttribute('hidden', !canWake || waking);
+  b.className = 'monitor host' + (p.online ? ' on' : waking ? ' waking' : canWake ? ' can-wake' : '');
+  b.disabled = !p.online && (!canWake || waking);
+  b.title = p.online ? `连接 ${p.name}` : canWake ? '通过网络唤醒这台主机（睡眠，或者关机且主板支持）' : '';
+  b.onclick = () => (p.online ? startSession(p.name) : waker.wake(p));
+}
+// ---------- waking hosts (Wake-on-LAN) ----------
+const waker = {
+  waiting: new Map(), // host name -> when it was called
+  LIMIT: 180e3,
+  seconds(name) { return Math.round((Date.now() - this.waiting.get(name)) / 1000); },
+  say(text, bad) {
+    const n = $('#wakeNote');
+    n.textContent = text; n.hidden = !text; n.classList.toggle('bad', !!bad);
+  },
+  async wake(p) {
+    this.waiting.set(p.name, Date.now());
+    this.say(`正在唤醒 ${p.name}…`);
+    refreshPeers();
+    try {
+      const r = await fetch('/api/wake?' + qs({ host: p.name }), { method: 'POST', headers: { 'X-Remote-Token': apiToken } });
+      if (!r.ok) throw new Error('没能发出唤醒信号：' + (await r.text()).trim());
+      const d = await r.json();
+      if (!d.reached) {
+        throw new Error(`没有设备能唤醒 ${p.name}：唤醒信号只能从它所在的局域网里发出，那里要有一台开着的、加入了网络的设备。`);
+      }
+      const from = [...(d.here ? ['本机'] : []), ...(d.coordinator ? ['协调服务器'] : []), ...(d.via || [])].join('、');
+      if (this.waiting.has(p.name)) this.say(`已从 ${from} 发出唤醒信号，正在等 ${p.name} 上线。从睡眠中醒来要几秒，开机要一两分钟。`);
+    } catch (e) {
+      this.waiting.delete(p.name);
+      this.say(e.message, true);
+    }
+    refreshPeers();
+  },
+  // look is called with every new list of hosts.
+  look(hosts) {
+    for (const [name, since] of this.waiting) {
+      const p = hosts.find((h) => h.name === name);
+      if (p?.online) {
+        this.waiting.delete(name);
+        this.say(`${name} 已上线，点一下就能连接。`);
+      } else if (Date.now() - since > this.LIMIT) {
+        this.waiting.delete(name);
+        this.say(`${name} 没有反应。请检查它的网线和电源，以及网络唤醒设置：` + (p?.os === 'darwin'
+          ? 'Mac 只能从睡眠中唤醒，关机后不行；笔记本要接着电源。'
+          : '关机后也要能唤醒的话，主板 BIOS 里的 Wake on LAN 要打开。'), true);
+      }
+    }
+  },
+};
+const icon = (name, cls = '') => `<svg class="i ${cls}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const osName = (o) => ({ windows: 'Windows', linux: 'Linux', darwin: 'macOS' }[o] || o || '');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -70,7 +141,7 @@ async function startSession(hostName) {
   let codec = settings.codec;
   if (codec === 'h264' && !(await h264Supported())) {
     codec = 'jpeg';
-    alert('这个浏览器不支持 WebCodecs H.264 解码，改用 JPEG 兼容模式。建议使用最新版 Chrome / Edge / Safari。');
+    toast('这个浏览器不能解码 H.264，已改用 JPEG 兼容模式。最新版的 Chrome、Edge 或 Safari 画面更流畅。', 8000);
   }
   const [w, h] = settings.res.split('x').map(Number);
   sess = new Session(hostName, {
@@ -118,6 +189,7 @@ class Session {
     this.installInput();
     this.statsTimer = setInterval(() => this.renderStats(), 1000);
     this.showStats = false;
+    $('#btnStats').setAttribute('aria-pressed', false);
   }
 
   send(obj) { if (this.ws.readyState === 1) this.ws.send(JSON.stringify(obj)); }
@@ -134,12 +206,12 @@ class Session {
         break;
       case 'clipboard': this.gotClipboard(m.text); break;
       case 'pair_required': pinDialog.open(this); break;
-      case 'pair_failed': pinDialog.error(m.error || 'PIN 错误'); break;
+      case 'pair_failed': pinDialog.error(explain(m.error) || 'PIN 不对'); break;
       case 'paired': pinDialog.close(); this.setStatus('配对成功，正在启动串流…'); break;
       case 'started': this.setStatus('等待画面…'); break;
       case 'stats': this.stats.net = m; break;
       case 'notice': this.setNotice(m.notice); break;
-      case 'error': this.lastError = m.error; this.setStatus('错误：' + m.error); break;
+      case 'error': this.lastError = m.error; this.setStatus(explain(m.error)); break;
     }
   }
 
@@ -159,12 +231,12 @@ class Session {
   // The host can say why the picture stands still.
   setNotice(code) {
     if (code === 'input_permission') {
-      toast('主机还没有「辅助功能」权限，键盘和鼠标不起作用。请在那台 Mac 的 系统设置 → 隐私与安全性 → 辅助功能 里打开 Remote。', 12000);
+      toast('主机还没有“辅助功能”权限，键盘和鼠标不起作用。请在那台 Mac 的 系统设置 → 隐私与安全性 → 辅助功能 里打开 Remote。', 12000);
       return;
     }
     const text = {
       secure_desktop: '主机正显示锁屏、登录界面或管理员确认框，现在的运行方式看不到它。\n在主机上处理完会自动恢复；想远程也能操作，请在主机上用 remote install host 装成系统服务。',
-      screen_permission: '主机还没有「屏幕录制」权限，看不到画面。\n请在那台 Mac 的 系统设置 → 隐私与安全性 → 屏幕录制（录屏与系统录音）里打开 Remote，打开后会自动恢复。',
+      screen_permission: '主机还没有“屏幕录制”权限，看不到画面。\n请在那台 Mac 的 系统设置 → 隐私与安全性 → 屏幕录制（录屏与系统录音）里打开 Remote，打开后会自动恢复。',
     }[code] || '';
     $('#notice').textContent = text;
     $('#notice').hidden = !text;
@@ -175,8 +247,8 @@ class Session {
   onHello(m) {
     const ds = m.displays || [], sel = $('#display');
     sel.hidden = ds.length < 2;
-    sel.replaceChildren(new Option('显示器：默认', 0), ...ds.map((d, i) =>
-      new Option(`显示器 ${i + 1}：${d.w}×${d.h}${d.primary ? '（主）' : ''}`, i + 1)));
+    sel.replaceChildren(new Option('默认显示器', 0), ...ds.map((d, i) =>
+      new Option(`显示器 ${i + 1}（${d.primary ? '主，' : ''}${d.w}×${d.h}）`, i + 1)));
     sel.value = m.display > 0 && m.display <= ds.length ? m.display : 0;
     sel.onchange = () => this.switchDisplay(+sel.value);
     buildKeysMenu(this, peerOS[this.host], this.features);
@@ -261,11 +333,11 @@ class Session {
       ['主机', this.host],
       ['路径', n.path === 'relay' ? '中继' : (n.path || '-').replace('direct', '直连')],
       ['往返延迟', n.rtt_ms != null ? n.rtt_ms.toFixed(1) + ' ms' : '-'],
-      ['帧率', `接收 ${n.fps != null ? n.fps.toFixed(0) : '-'} · 显示 ${fps} fps`],
+      ['帧率', `收到 ${n.fps != null ? n.fps.toFixed(0) : '-'}，显示 ${fps}`],
       ['码率', n.kbps != null ? (n.kbps / 1000).toFixed(1) + ' Mbps' : '-'],
       ['解码耗时', this.stats.decodeMs.toFixed(1) + ' ms'],
-      ['FEC 修复', `${n.recovered ?? 0} · 丢帧 ${n.lost ?? 0} · 跳过 ${n.skipped ?? 0}`],
-      ['画面', `${this.canvas.width}×${this.canvas.height} · ${this.video.codecName || ''}`],
+      ['FEC 修复', `${n.recovered ?? 0}，丢帧 ${n.lost ?? 0}，跳过 ${n.skipped ?? 0}`],
+      ['画面', `${this.canvas.width}×${this.canvas.height}，${this.video.codecName || ''}`],
     ];
     el.innerHTML = rows.map(([k, v]) => `<span>${k}</span><span>${esc(v)}</span>`).join('');
   }
@@ -405,7 +477,10 @@ class Session {
     $('#btnFull').onclick = () => this.toggleFullscreen();
     $('#btnMouse').onclick = () => this.toggleMouse();
     $('#btnKeys').onclick = (e) => { e.stopPropagation(); toggleKeysMenu(); };
-    on(window, 'mousedown', (e) => { if (!$('#keysMenu').contains(e.target) && e.target !== $('#btnKeys')) toggleKeysMenu(false); });
+    on(window, 'mousedown', (e) => { if (!$('#keysMenu').contains(e.target) && !$('#btnKeys').contains(e.target)) toggleKeysMenu(false); });
+    // Touch screens have no pointer to move to the top edge.
+    $('#barGrip').onclick = () => $('#bar').classList.add('pinned');
+    on(c, 'touchstart', () => { toggleKeysMenu(false); $('#bar').classList.remove('show'); });
     $('#btnFiles').onclick = () => { this.releaseAll(); fileBrowser.open(this); };
     // Drop files on the picture: upload to the host's Downloads folder.
     on(c, 'dragover', (e) => { if (this.features?.has('files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
@@ -458,14 +533,16 @@ class Session {
     }
     return false;
   }
-  toggleStats() { this.showStats = !this.showStats; this.renderStats(); }
+  toggleStats() { this.showStats = !this.showStats; $('#btnStats').setAttribute('aria-pressed', this.showStats); this.renderStats(); }
   toggleMouse() {
     this.relMouse = !this.relMouse;
     if (!this.relMouse && document.pointerLockElement) document.exitPointerLock();
     this.updateMouseBtn();
+    if (this.relMouse) toast('点一下画面，锁定指针');
   }
   updateMouseBtn() {
-    $('#btnMouse').textContent = this.relMouse ? '鼠标：游戏（点击画面锁定）' : '鼠标：绝对';
+    $('#mouseMode').textContent = this.relMouse ? '游戏鼠标' : '普通鼠标';
+    $('#btnMouse').setAttribute('aria-pressed', this.relMouse);
     $('#stream').classList.toggle('relmouse', this.relMouse);
   }
   async toggleFullscreen() {
@@ -489,6 +566,7 @@ class Session {
     this.audio?.close();
     pinDialog.close();
     fileBrowser.close();
+    askDialog.close();
     toggleKeysMenu(false);
     this.setNotice('');
     sess = null;
@@ -500,7 +578,7 @@ class Session {
     refreshPeers();
     clearInterval(peersTimer);
     peersTimer = setInterval(refreshPeers, 3000);
-    if (reason && reason !== '连接已关闭') setTimeout(() => alert('串流结束：' + reason), 10);
+    if (reason && reason !== '连接已关闭') ask({ title: `和 ${this.host} 的连接结束了`, text: explain(reason), ok: '知道了', cancel: false });
   }
 }
 
@@ -676,15 +754,16 @@ function buildKeysMenu(s, os, features) {
   }
   if (features.has('lock')) {
     const b = document.createElement('button');
-    b.innerHTML = '<span>锁定主机屏幕</span><kbd>🔒</kbd>';
-    b.onclick = () => {
+    b.innerHTML = `<span>锁定主机屏幕</span><kbd>${icon('lock')}</kbd>`;
+    b.onclick = async () => {
       toggleKeysMenu(false);
       // Unlocking needs the lock screen, which a host running as a normal
       // user cannot see or control on Windows.
       const warn = os === 'windows'
-        ? '锁定后无法远程解锁：主机现在是以普通方式运行的，看不到 Windows 的锁屏（装成系统服务就可以）。确定锁定吗？'
-        : '锁定后可能无法远程解锁（取决于主机系统能否在锁屏时抓屏和输入）。确定锁定吗？';
-      if (!features.has('secure') && !confirm(warn)) { s.canvas.focus(); return; }
+        ? '锁定后不能远程解锁：主机现在是以普通方式运行的，看不到 Windows 的锁屏。装成系统服务就可以。'
+        : '锁定后可能不能远程解锁，要看主机的系统在锁屏时让不让抓屏和输入。';
+      if (!features.has('secure') && !(await ask({ title: `锁定 ${s.host} 的屏幕？`, text: warn, ok: '锁定' }))) return;
+      s.canvas.focus();
       s.send({ type: 'action', action: 'lock' });
       toast('已请求锁定主机屏幕');
     };
@@ -696,13 +775,12 @@ function buildKeysMenu(s, os, features) {
 }
 function typeTextButton(s) {
   const t = document.createElement('button');
-  t.innerHTML = '<span>输入文本…</span><kbd>Aa</kbd>';
-  t.onclick = () => {
+  t.innerHTML = `<span>输入文字…</span><kbd>${icon('text')}</kbd>`;
+  t.onclick = async () => {
     toggleKeysMenu(false);
     s.releaseAll();
-    const text = prompt('要在主机上输入的文字（按字符发送，不受主机键盘布局和输入法影响）：');
+    const text = await ask({ title: '在主机上输入文字', text: '不受主机的键盘布局和输入法影响。', ok: '输入', input: true });
     if (text) s.typeText(text);
-    s.canvas.focus();
   };
   return t;
 }
@@ -710,10 +788,14 @@ function toggleKeysMenu(show) {
   const m = $('#keysMenu');
   m.hidden = show === undefined ? !m.hidden : !show;
   $('#bar').classList.toggle('pinned', !m.hidden);
+  if (!m.hidden) { // below its button, but inside the window
+    const x = $('#btnKeys').getBoundingClientRect().left;
+    m.style.left = Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8)) + 'px';
+  }
 }
 
 // ---------- files ----------
-const modalOpen = () => pinDialog.isOpen() || fileBrowser.isOpen();
+const modalOpen = () => pinDialog.isOpen() || fileBrowser.isOpen() || askDialog.isOpen();
 const fmtSize = (n) => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + ' GB' : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + ' MB'
   : n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B';
 const qs = (o) => new URLSearchParams(o).toString();
@@ -763,7 +845,7 @@ const fileBrowser = {
       if (!r.ok) throw new Error(d.error || r.statusText);
       this.cur = d;
       this.render(d);
-      this.status(`${d.entries.length} 项 · 拖拽文件到这里或画面上即可上传`);
+      this.status(`${d.entries.length} 项。点文件下载；把文件拖到这里上传。`);
     } catch (e) {
       this.status('无法打开：' + e.message);
     }
@@ -779,7 +861,7 @@ const fileBrowser = {
       const row = document.createElement(e.dir ? 'button' : 'a');
       row.className = 'frow';
       const when = e.mtime ? new Date(e.mtime * 1000).toLocaleString() : '';
-      row.innerHTML = `<span class="ficon">${e.dir ? '📁' : '📄'}</span><span class="fname">${esc(e.name)}</span>
+      row.innerHTML = `${e.dir ? icon('folder', 'dir') : icon('file')}<span class="fname">${esc(e.name)}</span>
         <span class="fsize">${e.dir ? '' : fmtSize(e.size)}</span><span class="fdate">${esc(when)}</span>`;
       if (e.dir) row.onclick = () => this.load(d.path, e.name);
       else {
@@ -810,6 +892,56 @@ $('#filesDialog').addEventListener('drop', (e) => {
 });
 $('#filesDialog').addEventListener('close', () => fileBrowser.sess?.canvas.focus());
 
+// ---------- questions and messages ----------
+// ask shows a small dialog. It resolves to true (or the text typed) when
+// confirmed and to null otherwise.
+const askDialog = {
+  done: null,
+  isOpen() { return $('#askDialog').open; },
+  close(result = null) {
+    if (!this.isOpen()) return;
+    $('#askDialog').close();
+    const done = this.done;
+    this.done = null;
+    sess?.canvas.focus();
+    done?.(result);
+  },
+};
+function ask({ title, text = '', ok, cancel = true, input = false }) {
+  askDialog.close();
+  $('#askTitle').textContent = title;
+  $('#askText').textContent = text;
+  $('#askOK').textContent = ok;
+  $('#askCancel').hidden = !cancel;
+  $('#askInput').hidden = !input;
+  $('#askInput').value = '';
+  $('#askDialog').showModal();
+  $(input ? '#askInput' : '#askOK').focus();
+  return new Promise((done) => (askDialog.done = done));
+}
+$('#askForm').onsubmit = (e) => { e.preventDefault(); askDialog.close($('#askInput').hidden ? true : $('#askInput').value); };
+$('#askCancel').onclick = () => askDialog.close();
+$('#askDialog').addEventListener('cancel', (e) => { e.preventDefault(); askDialog.close(); });
+
+// explain puts the messages of the host and the network code in plain words.
+const EXPLAIN = [
+  [/^another client started streaming/, '另一台设备开始控制这台主机了。同一时间只能有一台。'],
+  [/^cannot reach host/, '连不上这台主机。请确认它开着、连着网络。'],
+  [/^unknown host/, '网络里没有这台主机。'],
+  [/^connection to host lost/, '和主机的连接断了，没能恢复。请确认主机开着、连着网络。'],
+  [/^bad hello/, '主机的回应看不懂。请把两边都更新到最新版。'],
+  [/^not paired/, '还没有和这台主机配对，请重新连接。'],
+  [/^wrong PIN, too many/, '输错太多次，这个 PIN 已经作废。请点“换一个 PIN”。'],
+  [/^wrong PIN/, 'PIN 不对，请再看一下主机屏幕。'],
+  [/^no pairing in progress/, '这个 PIN 已经过期。请点“换一个 PIN”。'],
+  [/^too many wrong PINs: pairing is locked/, '输错太多次，配对已锁定。请重新启动主机上的 Remote。'],
+  [/^too many wrong PINs/, '输错太多次，请一小时后再试。'],
+  [/^too many PIN requests/, '请求 PIN 太频繁，请稍后再试。'],
+  [/^h264 needs ffmpeg/, '主机上没有 ffmpeg，不能用 H.264。请在“画面和声音”里把编码改成 JPEG，或者在主机上换用自带 ffmpeg 的版本。'],
+  [/needs ffmpeg/, '主机上没有 ffmpeg，抓不到画面。请在主机上换用自带 ffmpeg 的版本。'],
+];
+const explain = (msg) => EXPLAIN.find(([re]) => re.test(msg || ''))?.[1] || msg || '';
+
 // ---------- pairing dialog ----------
 const pinDialog = {
   sess: null,
@@ -830,7 +962,7 @@ $('#pinForm').onsubmit = (e) => {
   e.preventDefault();
   pinDialog.sess?.send({ type: 'pin', pin: $('#pin').value });
 };
-$('#pinNew').onclick = () => { pinDialog.sess?.send({ type: 'repin' }); $('#pinErr').textContent = '已请求 PIN，请看主机屏幕（30 秒内重复请求显示的是同一个 PIN）。'; };
+$('#pinNew').onclick = () => { pinDialog.sess?.send({ type: 'repin' }); $('#pinErr').textContent = '新的 PIN 已显示在主机屏幕上。30 秒内重复请求，看到的是同一个。'; };
 $('#pinCancel').onclick = () => { pinDialog.close(); pinDialog.sess?.stop(); };
 $('#pinDialog').addEventListener('cancel', (e) => { e.preventDefault(); pinDialog.sess?.stop(); pinDialog.close(); });
 

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/xyt10/remote/internal/key"
+	"github.com/xyt10/remote/internal/wol"
 )
 
 // Node is a member of the network as seen in the network map.
@@ -36,6 +37,7 @@ type Node struct {
 	Host      bool       `json:"host"` // runs a streaming host
 	Online    bool       `json:"online"`
 	LastSeen  time.Time  `json:"last_seen"`
+	Wake      []wol.Addr `json:"wake,omitempty"` // hosts: how to wake it, kept while it is away
 
 	reqName string // name the node asked for (Name may carry a "-2" suffix)
 }
@@ -50,6 +52,19 @@ type RegisterRequest struct {
 	Host      bool       `json:"host"`
 	Time      int64      `json:"time"`
 	Sig       []byte     `json:"sig"`
+
+	// Signed apart from the rest, which older coordinators check without it.
+	Wake    []wol.Addr `json:"wake,omitempty"`
+	WakeSig []byte     `json:"wake_sig,omitempty"`
+}
+
+// WakeSignedBytes is the message covered by WakeSig.
+func (r *RegisterRequest) WakeSignedBytes() []byte {
+	b := []byte("remote-wake-v1\n" + r.Key.String() + "\n" + strconv.FormatInt(r.Time, 10))
+	for _, a := range r.Wake {
+		b = append(b, "\n"+a.MAC+" "+a.Net...)
+	}
+	return b
 }
 
 // SignedBytes is the message covered by Sig: every field, so a captured
@@ -71,6 +86,32 @@ type NetMap struct {
 	Self     Node   `json:"self"`
 	Peers    []Node `json:"peers"`
 	StunPort int    `json:"stun_port"`
+
+	// Wake asks this node to wake others on its local network.
+	Wake []WakeOrder `json:"wake,omitempty"`
+	// Woken is the ID of the order that asked to wake this node itself, if
+	// that was a short while ago: someone is about to connect.
+	Woken int64 `json:"woken,omitempty"`
+}
+
+// WakeOrder is part of the network map for a minute, so a node sees it more
+// than once, always with the same ID.
+type WakeOrder struct {
+	ID    int64      `json:"id"`
+	Name  string     `json:"name"`
+	Addrs []wol.Addr `json:"addrs"`
+}
+
+// WakeRequest asks /api/wake to wake a host.
+type WakeRequest struct {
+	Key key.Public `json:"key"`
+}
+
+// WakeResponse names the nodes on the host's local network that are online
+// and were asked to wake it. The coordinator helps, too, where it can.
+type WakeResponse struct {
+	Via         []string `json:"via"`
+	Coordinator bool     `json:"coordinator"`
 }
 
 // Relay protocol.

@@ -89,7 +89,7 @@ remote client -control 'http://1.2.3.4:7470#密钥'
 |---|---|
 | `Ctrl+Alt+Shift+Q` | 断开 |
 | `Ctrl+Alt+Shift+S` | 显示/隐藏统计（路径、延迟、码率、FEC 修复数…） |
-| `Ctrl+Alt+Shift+M` | 切换鼠标模式：绝对（办公）/ 锁定指针的相对模式（游戏） |
+| `Ctrl+Alt+Shift+M` | 切换普通鼠标（办公）和锁定指针的游戏鼠标 |
 | `Ctrl+Alt+Shift+X` | 全屏（全屏时 Chrome/Edge 会锁定键盘，Win 键、Esc 也能传过去） |
 
 连接断开（网络切换、主机重启）时画面会停在最后一帧，并在两分钟内自动重连。
@@ -130,18 +130,52 @@ remote client -control 'http://1.2.3.4:7470#密钥'
 
 ## 串流时能做什么
 
-除了看画面、用键鼠手柄控制，串流页面顶部的工具栏（鼠标移到最上面出现）还有这些常见远控软件都有的功能：
+除了看画面、用键鼠手柄控制，串流页面顶部的工具栏（鼠标移到最上面出现；手机和平板上点一下画面顶端的小横条）还有这些常见远控软件都有的功能：
 
 | 功能 | 怎么用 | 说明 |
 |---|---|---|
 | **剪贴板同步** | 自动 | 两边复制的文字会同步到对方。Chrome / Edge 第一次会问是否允许读取剪贴板，允许后双向自动同步；Safari / Firefox 不允许网页在后台读剪贴板，主机→本机仍是自动的，本机→主机要点一下工具栏的"剪贴板"。只同步文字，最大 512 KB。 |
 | **文件传输** | 工具栏"文件"，或直接把文件拖到画面上 | 浏览主机上的文件夹（Windows 从"此电脑"的各个盘开始），点文件即下载到本机；"上传到此文件夹"或拖进文件列表，上传到正在看的文件夹；拖到画面上，上传到主机的"下载"文件夹。同名文件不会被覆盖，会自动改名。 |
 | **多显示器** | 工具栏的显示器下拉框（主机有多块屏时出现） | 随时切换要看的屏幕，鼠标位置自动对应到那块屏；每台主机记住上次的选择。 |
-| **快捷键** | 工具栏"快捷键 ▾" | 按主机系统列出浏览器里按不出来的组合键：Windows 的 Win、Alt+Tab、Win+D、Ctrl+Shift+Esc、Alt+F4、Win+Shift+S 等；Mac 的 ⌘空格、⌘Tab、调度中心、强制退出、截图等；Linux 的 Super、Alt+Tab、Ctrl+Alt+T 等。 |
+| **快捷键** | 工具栏"快捷键" | 按主机系统列出浏览器里按不出来的组合键：Windows 的 Win、Alt+Tab、Win+D、Ctrl+Shift+Esc、Alt+F4、Win+Shift+S 等；Mac 的 ⌘空格、⌘Tab、调度中心、强制退出、截图等；Linux 的 Super、Alt+Tab、Ctrl+Alt+T 等。 |
 | **锁定主机** | 快捷键菜单里的"锁定主机屏幕" | Win+L 这类系统保留的组合键没法远程按，所以由主机直接调用系统锁屏（Windows `LockWorkStation`、Mac ⌃⌘Q、Linux `loginctl`）。 |
 | **Ctrl+Alt+Del** | 快捷键菜单（Windows 主机装成服务时出现） | 普通程序没法模拟这个组合键，由系统服务发送。 |
-| **输入文本** | 快捷键菜单里的"输入文本…" | 把一段文字按字符发过去，不受主机的键盘布局和输入法影响，适合输密码、输中文。 |
+| **输入文字** | 快捷键菜单里的"输入文字…" | 把一段文字按字符发过去，不受主机的键盘布局和输入法影响，适合输密码、输中文。 |
 | **媒体键** | 直接按 | 音量、静音、播放/暂停、上一首/下一首在 Windows、Mac、Linux 主机上都能用（Mac 上走系统的媒体键事件）。 |
+
+## 远程开机
+
+主机睡着或关机以后，在客户端里显示为"离线，点击开机"。点一下就会发出网络唤醒信号（Wake-on-LAN），上线后会提示。命令行是：
+
+```bash
+remote wake home-pc
+```
+
+**原理**：主机在线时会把网卡的 MAC 地址告诉协调服务器。它关机后，网卡仍在听一种特殊的广播包（魔术包）。广播包出不了局域网，所以要由**同一个局域网里的另一台设备**发出：客户端、协调服务器，以及网络里所有和它在同一网段、正在线的设备都会帮忙发。
+
+**需要什么**
+
+1. **家里要有一台一直开着的设备加入了网络**（你人在外面时）。协调服务器就跑在家里的话，它自己就行；否则可以用 NAS、树莓派或一台旧电脑，装上客户端让它常驻：
+
+   ```bash
+   remote install client -control 'http://1.2.3.4:7470#密钥' -name nas
+   ```
+
+   你和主机在同一个局域网时不需要这样的设备。
+2. **主机用这个版本上线过一次**，协调服务器才知道它的网卡地址。
+3. **主机允许网络唤醒**：
+
+| 主机 | 从睡眠中唤醒 | 关机后开机 | 要做什么 |
+|---|---|---|---|
+| Windows | ✅ | ✅ 要主板支持 | 安装时自动打开网卡的唤醒功能，只对魔术包有反应，并关闭"快速启动"（它会让关机后的网卡断电；开机因此慢几秒）。关机后也要能开机，还要在主板 BIOS 里打开 Wake on LAN（也叫"PCI-E 唤醒"，如果有 ErP / 深度节能要关掉）。 |
+| macOS | ✅ 接电源时 | ❌ Mac 没有这个功能 | 安装时（输过管理员密码）自动打开"唤醒以供网络访问"。想随时能连，就让 Mac 睡眠而不是关机。 |
+| Linux | ✅ | ✅ 要主板支持 | 自己打开，比如 `sudo ethtool -s eth0 wol g`，或者用 NetworkManager：`nmcli connection modify <连接名> 802-3-ethernet.wake-on-lan magic`。 |
+
+- 安装时不想改这些设置：去掉设置页上"允许远程开机"的勾，或者 `remote install host -no-wake ...`。`remote uninstall host` 会把改过的设置还原。`-as-user` 方式安装时没有管理员权限，不会改这些设置。
+- **用网线最可靠**。无线网卡大多只能从睡眠中唤醒，有些完全不行。
+- 被远程唤醒的主机会保持 5 分钟不睡，等你连上来（插着电源时；`-awake off` 时不管）。
+- 主机睡着或断电后，要过大约 45 秒才显示为离线。
+- 能加入你网络的设备都能发出唤醒信号；开机后能不能看和控制，仍然取决于配对。
 
 ## 命令参数
 
@@ -190,6 +224,8 @@ remote client -control 'http://1.2.3.4:7470#密钥'
 
 **`remote licenses`**：显示内置第三方程序的许可证和源码地址。
 
+**`remote wake <主机名>`**：远程开机，见上面。`-wait` 是最多等它上线多久，默认 `3m`，`0` 表示不等。
+
 **`remote peers -control ... -authkey ...`**：列出网络里的设备、在线状态、候选地址。它只向协调服务器查询，不加入网络，所以不会影响本机正在运行的客户端或主机；本机客户端在运行时，还会显示到每台设备走的是直连还是中继。
 
 调试用：`-force-relay`（不打洞，只走中继）、`-debug-loss 0.05`（随机丢 5% 收到的包，用来看 FEC 的效果）。
@@ -221,6 +257,7 @@ remote client -control 'http://1.2.3.4:7470#密钥'
   - 程序复制到 `C:\Program Files\Remote`，密钥、配对记录和日志在它下面的 `host` 文件夹，只有管理员和系统能读。
   - 文件浏览、上传、下载用的是**当前登录用户**的权限，不是系统权限；没人登录时不能传文件。
   - 安装时会为发送 Ctrl+Alt+Del 打开系统策略 `SoftwareSASGeneration`，并加一条防火墙规则；`remote uninstall host` 会都还原。
+  - 安装时还会打开网卡的唤醒功能并关闭"快速启动"，用来[远程开机](#远程开机)；卸载时还原，`-no-wake` 不改。
   - 不想用服务（或没有管理员权限）：`remote install host -as-user ...`，或者在管理员确认里点"否"，会改成登录时运行的计划任务。这样看不到锁屏、登录界面和 UAC 确认框（网页上会说明原因，处理完自动恢复），也操作不了管理员窗口。直接运行 `remote host` 也是这样。
 - **高分屏**：程序按物理像素工作，缩放 150% 之类的显示器上鼠标位置也是准的。
 
@@ -247,7 +284,7 @@ remote client -control 'http://1.2.3.4:7470#密钥'
 ### Linux 主机
 
 - **剪贴板**：需要装 `xclip` 或 `xsel`（X11），或 `wl-clipboard`（Wayland），比如 `sudo apt install xclip`。
-- **输入文本**（快捷键菜单里）：需要装 `xdotool`；没装时菜单里不显示这一项。
+- **输入文字**（快捷键菜单里）：需要装 `xdotool`；没装时菜单里不显示这一项。
 - **多显示器**：默认像以前一样抓整个 X 屏幕（所有显示器拼在一起），也可以在串流页面里只看其中一块。
 - **uinput 权限**：运行主机的用户要能写 `/dev/uinput`。`remote setup` 会加一条 udev 规则（`TAG+="uaccess"`，让当前在本机图形界面登录的用户可用，和 Steam 的做法一样），需要 sudo 密码。也可以手动 `sudo setfacl -m u:$USER:rw /dev/uinput`。
 
@@ -281,6 +318,7 @@ remote uninstall host
 | ViGEmBus 1.22 | Windows | 虚拟 Xbox 360 手柄驱动 | BSD 3-Clause | [nefarius/ViGEmBus](https://github.com/nefarius/ViGEmBus)（校验 SHA-256） |
 | BlackHole 2ch | macOS | 回环声卡驱动（只有 macOS 12 及更早需要） | GPL v3 | [existential.audio](https://existential.audio/blackhole/) |
 
+- 界面用的英文字体 [Archivo](https://github.com/Omnibus-Type/Archivo)（SIL OFL 1.1）直接放在仓库里（`internal/ui/files`），许可证也在 `remote licenses` 里。
 - 程序因此会变大：Windows / Linux 约 60–80 MB，macOS 约 30–40 MB。第一次用到时解压到用户缓存目录（按 SHA-256 校验），以后直接用。
 - 它们都是独立的程序（ffmpeg 作为子进程调用，驱动只运行安装程序），你自己的代码不受 GPL 影响。但**分发发布版时**要附上它们的许可证（`dist/THIRD_PARTY_NOTICES-*.txt`，也可以用 `remote licenses` 查看），并按 GPL 让拿到程序的人能获得对应的 FFmpeg / BlackHole 源码。
 - 下载缓存在 `.cache/deps`，删掉它就会取最新的 ffmpeg。`BUNDLE=0 ./scripts/build.sh` 编不带内置程序的小版本；各个下载地址都可以用环境变量换掉（见 `scripts/deps.sh`）。
@@ -307,7 +345,7 @@ go run ./cmd/remote coord ... # 本地跑
 
 端到端测试（`internal/e2e`）在一个进程里起协调服务器、主机、客户端，通过客户端的网页接口完整走一遍：先输错 PIN、再输对、开始串流、收视频帧和声音包、发键鼠事件并在主机侧核对。分别覆盖了 JPEG、H.264 直连、H.264 纯中继、H.264 + 10% 丢包。另有测试检查：取消配对会立刻断开正在进行的串流并通知网页，别的设备连上又断开不会松开正在操作的那台按住的键；剪贴板双向同步；文件上传（含路径穿越、重名）、列目录、下载，以及没令牌、跨站、未配对时被拒绝；串流中途切换显示器后画面马上恢复。
 
-CI（`.github/workflows/ci.yml`）还会在 Windows Server 2025、Windows 11（ARM）、Apple 芯片和 Intel 的 Mac 的真实桌面上跑：`TestDesktop*` 抓真实屏幕、移动鼠标、按键、往记事本 / 文本编辑里打字、录系统声音；`scripts/ci-installed-host.sh` 像用户那样安装主机，再从另一个节点连进去看画面、听声音、传文件、锁屏。Windows 上还会读回虚拟手柄的按键（只在 Windows 11 上）、点出管理员确认框并输入密码批准、输入密码解锁，以及断开当前用户后从登录界面登录。Mac 上也会切到登录界面、远程输入用户名和密码登录，再锁屏、用密码解锁。这些机器没有显卡，所以硬件编码没有自动测试。这些测试会动键盘鼠标，平时不运行，要设 `REMOTE_DESKTOP_TEST=1`。
+CI（`.github/workflows/ci.yml`）还会在 Windows Server 2025、Windows 11（ARM）、Apple 芯片和 Intel 的 Mac 的真实桌面上跑：`TestDesktop*` 抓真实屏幕、移动鼠标、按键、往记事本 / 文本编辑里打字、录系统声音；`scripts/ci-installed-host.sh` 像用户那样安装主机，再从另一个节点连进去看画面、听声音、传文件、锁屏。Windows 上还会读回虚拟手柄的按键（只在 Windows 11 上）、点出管理员确认框并输入密码批准、输入密码解锁，以及断开当前用户后从登录界面登录。Mac 上也会切到登录界面、远程输入用户名和密码登录，再锁屏、用密码解锁。安装和卸载时还会检查远程开机的系统设置有没有改对、还原。这些机器没有显卡，所以硬件编码没有自动测试；它们是虚拟机，也没法真的关机再用网络唤醒。这些测试会动键盘鼠标，平时不运行，要设 `REMOTE_DESKTOP_TEST=1`。
 
 代码结构：
 
@@ -318,7 +356,9 @@ internal/disco      打洞用的签名小消息（ping / pong / call-me-maybe / 
 internal/coord      协调服务器：登记、网络图、地址发现、中继
 internal/mesh       节点：magicsock（选路）、中继客户端、钉死公钥的 TLS、QUIC
 internal/stream     串流协议：控制消息、视频分片 + Reed-Solomon FEC、输入事件
+internal/ui         三个本地网页（设置页、客户端、主机管理页）共用的样式、图标和字体
 internal/host       主机：ffmpeg 抓屏编码、FLV/Ogg 拆包、JPEG 兜底、配对、键鼠注入、管理页
+internal/wol        远程开机：魔术包、网卡地址
 internal/client     客户端：会话桥接 + 网页（web/）
 internal/bundle     发布版内置的 ffmpeg / 驱动安装包，用到时解压并校验
 internal/e2e        端到端测试
@@ -330,4 +370,4 @@ internal/e2e        端到端测试
 - 剪贴板里的图片和文件（现在只同步文字）。
 - 手柄震动回传。
 - 路由器端口映射（UPnP / NAT-PMP）和多中继选择；两边都是对称型 NAT 时只能走中继。
-- 网络唤醒（Wake-on-LAN）。
+- 关机、重启、睡眠按钮（现在用主机自己的开始菜单 / 苹果菜单操作）。

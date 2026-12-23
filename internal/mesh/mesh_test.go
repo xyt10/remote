@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,13 +18,25 @@ func startCoord(t *testing.T, ctx context.Context) string {
 	t.Helper()
 	srv := coord.NewServer("secret", "")
 	srv.Logf = testLogf(t)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	var addr string
+	for range 50 { // a port that is free for TCP and UDP
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr = ln.Addr().String()
+		pc, err := net.ListenPacket("udp", addr)
+		ln.Close()
+		if err == nil {
+			pc.Close()
+			break
+		}
 	}
-	addr := ln.Addr().String()
-	ln.Close()
-	go srv.ListenAndServe(ctx, addr, "", "")
+	go func() {
+		if err := srv.ListenAndServe(ctx, addr, "", ""); err != nil {
+			srv.Logf("coord: %v", err)
+		}
+	}()
 	for i := 0; i < 50; i++ {
 		if c, err := net.Dial("tcp", addr); err == nil {
 			c.Close()
@@ -164,6 +177,57 @@ func TestCloseFreesPort(t *testing.T) {
 		case <-closed:
 		case <-time.After(5 * time.Second):
 			t.Fatal("Close does not return")
+		}
+	}
+}
+
+// After sleeping, a node must be back at once: not when requests from before
+// have timed out.
+func TestResume(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	url := startCoord(t, ctx)
+	relays := make(chan struct{}, 10)
+	lg := testLogf(t)
+	a, err := Start(ctx, Config{ControlURL: url, AuthKey: "secret", Name: "a", StateDir: t.TempDir(), Logf: func(f string, v ...any) {
+		lg(f, v...)
+		if strings.HasPrefix(f, "relay: connected") {
+			relays <- struct{}{}
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	relay := func() {
+		t.Helper()
+		select {
+		case <-relays:
+		case <-time.After(5 * time.Second):
+			t.Fatal("no connection to the relay")
+		}
+	}
+	relay()
+	if err := a.WaitNetMap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	old := a.liveCtx()
+	a.resume()
+	if old.Err() == nil || a.liveCtx().Err() != nil {
+		t.Fatal("requests from before go on")
+	}
+	relay()
+	b, err := Start(ctx, Config{ControlURL: url, AuthKey: "secret", Name: "b", StateDir: t.TempDir(), Logf: lg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, ok := a.FindPeer("b"); ok {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("no news from the coordinator")
 		}
 	}
 }

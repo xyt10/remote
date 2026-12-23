@@ -70,11 +70,18 @@ func runInstall(args []string) error {
 	if err != nil {
 		return err
 	}
-	asUser := false
+	// Options of the installation rather than of the host.
+	asUser, wake := false, true
 	rest = slices.DeleteFunc(slices.Clone(rest), func(a string) bool {
-		match := a == "-as-user" || a == "--as-user"
-		asUser = asUser || match
-		return match
+		switch a {
+		case "-as-user", "--as-user":
+			asUser = true
+		case "-no-wake", "--no-wake":
+			wake = false
+		default:
+			return false
+		}
+		return true
 	})
 	rest = completeArgs(role, rest)
 	// Validate the flags now rather than failing silently at next login.
@@ -87,7 +94,7 @@ func runInstall(args []string) error {
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
 	if runtime.GOOS == "windows" && role == "host" && !asUser {
-		err := installHostService(rest)
+		err := installHostService(rest, wake)
 		if !errors.Is(err, errNoAdmin) {
 			return err
 		}
@@ -104,7 +111,7 @@ func runInstall(args []string) error {
 	case "linux":
 		return installSystemd(role, exe, rest)
 	case "darwin":
-		return installLaunchAgent(role, exe, rest, !asUser)
+		return installLaunchAgent(role, exe, rest, !asUser, wake)
 	case "windows":
 		return installTask(role, exe, rest)
 	}
@@ -229,7 +236,7 @@ func xmlEscape(s string) string {
 	return r.Replace(s)
 }
 
-func installLaunchAgent(role, exe string, args []string, signIn bool) error {
+func installLaunchAgent(role, exe string, args []string, signIn, wake bool) error {
 	exe, err := installApp(exe)
 	if err != nil {
 		return err
@@ -277,7 +284,7 @@ func installLaunchAgent(role, exe string, args []string, signIn bool) error {
 		return err
 	}
 	if role == "host" && signIn {
-		addLoginHost(exe, args)
+		addLoginHost(exe, args, wake)
 	}
 	if err := loadLaunchAgent("com.remote."+role, path); err != nil {
 		return err

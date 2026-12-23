@@ -23,6 +23,7 @@ import (
 	"github.com/xyt10/remote/internal/coord"
 	"github.com/xyt10/remote/internal/mesh"
 	"github.com/xyt10/remote/internal/stream"
+	"github.com/xyt10/remote/internal/ui"
 )
 
 //go:embed web
@@ -45,7 +46,9 @@ func (c *Client) Handler() http.Handler {
 	mux := http.NewServeMux()
 	sub, _ := fs.Sub(webFS, "web")
 	mux.Handle("/", http.FileServer(http.FS(sub)))
+	mux.Handle("/ui/", ui.Handler())
 	mux.HandleFunc("/api/peers", c.handlePeers)
+	mux.HandleFunc("/api/wake", c.handleWake)
 	mux.HandleFunc("/api/files/list", c.handleFileList)
 	mux.HandleFunc("/api/files/get", c.handleFileGet)
 	mux.HandleFunc("/api/files/put", c.handleFilePut)
@@ -108,6 +111,33 @@ func (c *Client) handlePeers(w http.ResponseWriter, r *http.Request) {
 	})
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(out)
+}
+
+// handleWake wakes a host that is asleep or switched off.
+func (c *Client) handleWake(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	if !c.allowed(w, r) {
+		return
+	}
+	peer, ok := c.node.FindPeer(r.URL.Query().Get("host"))
+	if !ok {
+		http.Error(w, "unknown host", http.StatusNotFound)
+		return
+	}
+	res, err := c.node.Wake(r.Context(), peer)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	c.logf("client: waking %s: %+v", peer.Name, res)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(struct {
+		mesh.WakeResult
+		Reached bool `json:"reached"`
+	}{res, res.Reached()})
 }
 
 // ---- session bridge ----

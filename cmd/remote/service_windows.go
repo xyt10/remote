@@ -159,7 +159,7 @@ var errNoAdmin = errors.New("没有得到管理员权限")
 
 // installHostService installs the service, asking for administrator rights
 // if this process has none.
-func installHostService(args []string) error {
+func installHostService(args []string, wake bool) error {
 	args, state, err := serviceArgs(args)
 	if err != nil {
 		return err
@@ -168,14 +168,14 @@ func installHostService(args []string) error {
 		return err
 	}
 	if elevated() {
-		return installServiceElevated(state, args)
+		return installServiceElevated(state, args, wake)
 	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
 	fmt.Println("安装成 Windows 服务需要管理员权限：请在弹出的确认框里点\"是\"。")
-	params := windows.ComposeCommandLine(append([]string{"install-service", "-from", state, "--"}, args...))
+	params := windows.ComposeCommandLine(append([]string{"install-service", "-from", state, fmt.Sprintf("-wake=%v", wake), "--"}, args...))
 	code, err := runElevated(exe, params)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_CANCELLED) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
@@ -210,16 +210,17 @@ func runInstallService(args []string) (err error) {
 	}()
 	fs := flag.NewFlagSet("install-service", flag.ContinueOnError)
 	from := fs.String("from", "", "")
+	wake := fs.Bool("wake", true, "")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if !elevated() {
 		return errNoAdmin
 	}
-	return installServiceElevated(*from, fs.Args())
+	return installServiceElevated(*from, fs.Args(), *wake)
 }
 
-func installServiceElevated(from string, args []string) error {
+func installServiceElevated(from string, args []string, wake bool) error {
 	if err := runSetup(nil); err != nil {
 		fmt.Println("（继续安装服务；以后可以再运行 remote setup）")
 	}
@@ -282,6 +283,11 @@ func installServiceElevated(from string, args []string) error {
 	}
 	if err := allowSAS(state); err != nil {
 		fmt.Println("  ✗ 远程 Ctrl+Alt+Del 不可用:", err)
+	}
+	if !wake {
+		restoreWake(state)
+	} else if err := allowWake(state); err != nil {
+		fmt.Println("  ✗ 没能打开远程开机需要的设置（不影响其他功能）:", err)
 	}
 
 	cfg := mgr.Config{
@@ -490,6 +496,7 @@ func runUninstallService() error {
 		return err
 	}
 	restoreSAS(filepath.Join(dir, "host"))
+	restoreWake(filepath.Join(dir, "host"))
 	for i := 0; i < 10; i++ { // the worker may still be ending
 		if err = os.Remove(filepath.Join(dir, "remote.exe")); err == nil || errors.Is(err, os.ErrNotExist) {
 			break

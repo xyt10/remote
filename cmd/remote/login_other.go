@@ -13,5 +13,5 @@ func runInstallLogin([]string) error                     { return errors.New("no
 func runUninstallLogin() error                           { return errors.New("not macOS") }
 func uninstallLoginHost() error                          { return nil }
 func runLoginHost(context.Context) error                 { return errors.New("not macOS") }
-func addLoginHost(string, []string)                      {}
+func addLoginHost(string, []string, bool)                {}
 func serveInTurn(ctx context.Context, o *hostOpts) error { return serveHost(ctx, o) }

@@ -8,12 +8,14 @@ import (
 	"strings"
 
 	"github.com/xyt10/remote/internal/key"
+	"github.com/xyt10/remote/internal/ui"
 )
 
 // AdminHandler serves a small local page (like Sunshine's web UI) showing
 // pairing PINs and paired clients. Bind it to localhost only.
 func (h *Host) AdminHandler() http.Handler {
 	mux := http.NewServeMux()
+	mux.Handle("/ui/", ui.Handler())
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if !localRequest(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -21,10 +23,10 @@ func (h *Host) AdminHandler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		adminTmpl.Execute(w, map[string]any{
-			"Self":    h.node.Self(),
-			"Status":  h.Status(),
-			"Pending": h.pairing.Pending(),
-			"Clients": h.pairing.Clients(),
+			"Self":       h.node.Self(),
+			"StatusText": statusText(h.Status()),
+			"Pending":    h.pairing.Pending(),
+			"Clients":    h.pairing.Clients(),
 		})
 	})
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
@@ -73,22 +75,41 @@ func sameOrigin(r *http.Request) bool {
 	return o == "" || strings.TrimPrefix(strings.TrimPrefix(o, "http://"), "https://") == r.Host
 }
 
+// statusText is Status for people.
+func statusText(s string) string {
+	if name, ok := strings.CutPrefix(s, "streaming to "); ok {
+		if i := strings.LastIndex(name, " ("); i > 0 {
+			name = name[:i]
+		}
+		return name + " 正在远程控制这台电脑"
+	}
+	return "可以被连接"
+}
+
 var adminTmpl = template.Must(template.New("admin").Parse(`<!doctype html>
-<html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="3"><title>Remote 主机 · {{.Self.Name}}</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="3"><title>Remote 主机：{{.Self.Name}}</title>
+<link rel="icon" href="/ui/icon.svg"><link rel="stylesheet" href="/ui/ui.css">
 <style>
-body{font:15px/1.5 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#0f1115;color:#e6e6e6;margin:0;padding:32px;max-width:720px}
-h1{font-size:20px;margin:0 0 4px} .muted{color:#8a8f98} code{font:13px ui-monospace,monospace;color:#9fb3c8}
-.card{background:#171a21;border:1px solid #262a33;border-radius:10px;padding:16px 20px;margin:16px 0}
-.pin{font:600 44px ui-monospace,monospace;letter-spacing:10px;color:#7cc4ff}
-table{width:100%;border-collapse:collapse} td{padding:6px 0;border-top:1px solid #262a33}
-button{background:#2a2f3a;color:#e6e6e6;border:1px solid #3a404d;border-radius:6px;padding:4px 10px;cursor:pointer}
-</style></head><body>
-<h1>{{.Self.Name}} <span class="muted">· {{.Self.IP}}</span></h1>
-<div class="muted">状态：{{.Status}}</div>
-{{range .Pending}}<div class="card"><div>设备 <b>{{.Name}}</b> 请求配对，在客户端输入：</div><div class="pin">{{.PIN}}</div><div class="muted">有效期至 {{.Expires.Format "15:04:05"}}</div></div>{{end}}
-<div class="card"><b>已配对设备</b>
-{{if .Clients}}<table>{{range .Clients}}<tr><td>{{.Name}}<br><code>{{.Key.Short}}</code></td><td class="muted">{{.PairedAt.Format "2006-01-02 15:04"}}</td>
-<td style="text-align:right"><form method="post" action="/unpair"><input type="hidden" name="key" value="{{.Key}}"><button>取消配对</button></form></td></tr>{{end}}</table>
-{{else}}<div class="muted">还没有。客户端第一次连接时，这里会显示配对 PIN。</div>{{end}}</div>
-</body></html>`))
+main{max-width:960px;margin:0 auto;padding:26px 28px 56px}
+.two{display:grid;grid-template-columns:minmax(0,400px) minmax(0,1fr);gap:36px 48px;align-items:start;margin-top:40px}
+@media (max-width:760px){.two{grid-template-columns:1fr}}
+.glass{min-height:240px}
+.pins{display:grid;gap:14px}.pins .pin{margin-top:6px}
+ul{list-style:none;margin:14px 0 0;padding:0}
+li{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 0;border-top:1.5px solid var(--line)}
+li b{font-weight:600;overflow-wrap:anywhere}.when{font-size:13.5px}
+.none{margin-top:8px}
+</style></head><body><main>
+<header class="top"><h1 class="brand"><img src="/ui/icon.svg" alt="">Remote</h1><div class="self">这台电脑的主机程序</div></header>
+<div class="two">
+<div class="monitor on"><div class="glass">
+<div class="glass-top"><span>{{if .Pending}}请求配对{{else}}这台电脑{{end}}</span><span>{{.Self.IP}}</span></div>
+{{if .Pending}}<div class="pins">{{range .Pending}}<div><div>在“{{.Name}}”上输入</div><div class="pin">{{.PIN}}</div><div class="glass-say">{{.Expires.Format "15:04:05"}} 前有效</div></div>{{end}}</div>
+{{else}}<div><div class="glass-name">{{.Self.Name}}</div><div class="glass-say">{{.StatusText}}</div></div>{{end}}
+</div></div>
+<section><h2>已配对的设备</h2>
+{{if .Clients}}<ul>{{range .Clients}}<li><div><b>{{.Name}}</b><div class="muted when">{{.PairedAt.Format "2006-01-02 15:04"}} 配对，指纹 <code>{{.Key.Short}}</code></div></div>
+<form method="post" action="/unpair"><input type="hidden" name="key" value="{{.Key}}"><button class="btn danger">取消配对</button></form></li>{{end}}</ul>
+{{else}}<p class="muted none">还没有。别的设备第一次连接时，这个页面会显示配对用的 PIN。</p>{{end}}</section>
+</div></main></body></html>`))

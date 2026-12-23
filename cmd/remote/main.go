@@ -44,6 +44,7 @@ const usage = `remote %s — 自托管远程桌面（组网 + 串流 + 客户端
   remote host   [flags]   在被控电脑上运行：抓屏、编码、串流、注入键鼠（类似 Sunshine）
   remote client [flags]   在你手边的电脑上运行：浏览器里看画面、操作（类似 Moonlight）
   remote peers  [flags]   列出网络里的设备和连接路径
+  remote wake 主机名      远程开机：唤醒一台睡眠或关机的主机（Wake-on-LAN）
   remote setup            在被控电脑上运行一次：准备内置的 ffmpeg、安装需要的驱动（手柄、声音、键鼠权限）
   remote install host|client [flags]   设为自动运行（Windows 主机装成系统服务，开机即可用；参数同上）
   remote uninstall host|client         取消自动运行
@@ -77,6 +78,8 @@ func main() {
 		err = runClient(ctx, os.Args[2:])
 	case "peers":
 		err = runPeers(ctx, os.Args[2:])
+	case "wake":
+		err = runWake(ctx, os.Args[2:])
 	case "install":
 		err = runInstall(os.Args[2:])
 	case "uninstall":
@@ -384,20 +387,8 @@ func runPeers(ctx context.Context, args []string) error {
 	if *control == "" || *authKey == "" {
 		return errors.New("需要 -control 和 -authkey（协调服务器启动时会打印）")
 	}
-	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(rctx, http.MethodGet, strings.TrimRight(*control, "/")+"/api/nodes", nil)
-	req.Header.Set("Authorization", "Bearer "+*authKey)
-	resp, err := http.DefaultClient.Do(req)
+	nodes, err := listNodes(ctx, *control, *authKey)
 	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("coordinator: %s", resp.Status)
-	}
-	var nodes []coord.Node
-	if err := json.NewDecoder(resp.Body).Decode(&nodes); err != nil {
 		return err
 	}
 	paths := localPaths(ctx, *ui)
@@ -417,6 +408,27 @@ func runPeers(ctx context.Context, args []string) error {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.IP, p.OS, role, status, path, strings.Join(p.Endpoints, " "))
 	}
 	return tw.Flush()
+}
+
+// listNodes asks the coordinator for every node.
+func listNodes(ctx context.Context, control, authKey string) ([]coord.Node, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(control, "/")+"/api/nodes", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+authKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("coordinator: %s", resp.Status)
+	}
+	var nodes []coord.Node
+	return nodes, json.NewDecoder(resp.Body).Decode(&nodes)
 }
 
 // localPaths asks a client running on this machine how it reaches each peer.

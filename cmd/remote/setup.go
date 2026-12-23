@@ -7,6 +7,7 @@ import (
 	"os/exec"
 
 	"github.com/xyt10/remote/internal/bundle"
+	"github.com/xyt10/remote/internal/ui"
 )
 
 // runSetup prepares this computer to be a host: it unpacks the bundled
@@ -49,10 +50,9 @@ func setupFFmpeg() bool {
 func runLicenses() error {
 	n := bundle.Notices()
 	if n == "" {
-		fmt.Println("这个版本没有内置第三方程序。")
-		return nil
+		n = "这个版本没有内置第三方程序。"
 	}
-	fmt.Println(n)
+	fmt.Printf("%s\n\n===== 界面字体 Archivo =====\n\n%s\n", n, ui.FontLicense)
 	return nil
 }
 

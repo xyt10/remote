@@ -56,6 +56,23 @@ func warmUpEditor(t *testing.T) {
 }
 
 func openEditor(t *testing.T, ctx context.Context, file string) func() {
+	// The Notepad of Windows 11 opens the tabs again that it had when it was
+	// killed, and the text may end up in one of those. It lives on for a
+	// moment after taskkill and holds the files that remember the tabs.
+	var left error
+	if !eventually(15*time.Second, func() bool {
+		left = nil
+		exec.Command("taskkill", "/F", "/IM", "notepad.exe").Run()
+		tabs, _ := filepath.Glob(filepath.Join(os.Getenv("LOCALAPPDATA"), "Packages", "Microsoft.WindowsNotepad_*", "LocalState", "*State", "*.bin"))
+		for _, f := range tabs {
+			if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+				left = err
+			}
+		}
+		return left == nil
+	}) {
+		t.Errorf("the last Notepad does not go away: %v", left)
+	}
 	cmd := exec.CommandContext(ctx, "notepad.exe", file)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
