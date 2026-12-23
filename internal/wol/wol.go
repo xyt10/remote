@@ -89,9 +89,9 @@ func systemLinks() []link {
 // outside.
 var virtual = []string{"docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "vnic", "bridge", "utun", "tailscale", "zt", "vEthernet (Default Switch)", "vEthernet (WSL"}
 
-// Local lists where this computer can be woken.
-func Local() []Addr {
-	var out []Addr
+// realLinks are the links that lead out of this computer.
+func realLinks() []link {
+	var out []link
 next:
 	for _, l := range links() {
 		for _, v := range virtual {
@@ -99,6 +99,15 @@ next:
 				continue next
 			}
 		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// Local lists where this computer can be woken.
+func Local() []Addr {
+	var out []Addr
+	for _, l := range realLinks() {
 		out = append(out, Addr{MAC: l.mac.String(), Net: l.pfx.String()})
 	}
 	return Clean(out)
@@ -149,7 +158,7 @@ var ErrNotNear = errors.New("not on the same local network")
 func Send(addrs []Addr) error {
 	sent := false
 	var last error = ErrNotNear
-	for _, l := range links() {
+	for _, l := range realLinks() {
 		var packets [][]byte
 		for _, a := range addrs {
 			if mac, p, err := a.parse(); err == nil && p.Overlaps(l.pfx) {

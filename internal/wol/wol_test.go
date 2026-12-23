@@ -56,7 +56,7 @@ func bytes2addrs(n int) (out []Addr) {
 // The packet really goes out as a broadcast: another socket on this network
 // hears it.
 func TestSend(t *testing.T) {
-	ls := systemLinks()
+	ls := realLinks()
 	if len(ls) == 0 {
 		t.Skip("no local network here")
 	}
@@ -84,5 +84,19 @@ func TestSend(t *testing.T) {
 	}
 	if err := Send([]Addr{{mac.String(), "203.0.113.0/24"}}); !errors.Is(err, ErrNotNear) {
 		t.Fatalf("a network we are not on: %v", err)
+	}
+}
+
+// A container network with the host's addresses is not the host's network:
+// sending there must not count as having reached it.
+func TestSendSkipsVirtual(t *testing.T) {
+	old := links
+	defer func() { links = old }()
+	mac := net.HardwareAddr{2, 0, 0, 0, 0, 1}
+	links = func() []link {
+		return []link{{mac: mac, ip: netip.MustParseAddr("127.0.0.1"), pfx: netip.MustParsePrefix("172.17.0.0/16"), name: "docker0"}}
+	}
+	if err := Send([]Addr{{mac.String(), "172.17.0.0/16"}}); !errors.Is(err, ErrNotNear) {
+		t.Errorf("%v, want ErrNotNear", err)
 	}
 }
