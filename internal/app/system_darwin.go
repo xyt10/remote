@@ -7,10 +7,12 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
+	"github.com/hajimehoshi/ebiten/v2"
 )
 
 func systemDark() bool {
@@ -23,7 +25,39 @@ func downloadsDir() string {
 	return filepath.Join(h, "Downloads")
 }
 
-var hookedKeys = make(chan keyEvent)
+var hookedKeys = make(chan keyEvent, 64)
+
+// catchTab puts ⌘ with Tab or the key above it into hookedKeys while the
+// system does not use them. The window would not get them: AppKit keeps them.
+var catchTab = sync.OnceFunc(func() {
+	const (
+		keyDown, keyUp = 10, 11
+		command        = 1 << 20
+	)
+	codes := map[uint16]uint16{48: kTab, 50: 41}
+	down := map[uint16]bool{}
+	sel := objc.RegisterName
+	block := objc.NewBlock(func(_ objc.Block, event objc.ID) objc.ID {
+		key := uint16(event.Send(sel("keyCode")))
+		code := codes[key]
+		if code == 0 {
+			return event
+		}
+		press := event.Send(sel("type")) == keyDown
+		if press && (!systemKeysOff.Load() || uint(event.Send(sel("modifierFlags")))&command == 0) || !press && !down[key] {
+			return event
+		}
+		if press != down[key] { // else it repeats
+			down[key] = press
+			select {
+			case hookedKeys <- keyEvent{code, press}:
+			default:
+			}
+		}
+		return 0
+	})
+	objc.ID(objc.GetClass("NSEvent")).Send(sel("addLocalMonitorForEventsMatchingMask:handler:"), 1<<keyDown|1<<keyUp, block)
+})
 
 // The window server's switches for the system's own shortcuts.
 var hotKeys = sync.OnceValue(func() (k struct{ connection, mode, isOn, set uintptr }) {
@@ -54,12 +88,15 @@ var dockKeys = []uintptr{1, 2, 6}
 var dockKeysOff = filepath.Join(os.TempDir(), "remote-dock-keys-off")
 
 // hookKeys keeps the system from using shortcuts such as ⌘ Tab and ⌘ Space
-// itself. The keys then arrive the normal way, so it returns false.
+// itself. Most keys then arrive the normal way, so it returns false.
 func hookKeys(on bool) bool {
-	if on == systemKeysOff {
+	if on == systemKeysOff.Load() {
 		return !on
 	}
-	systemKeysOff = on
+	systemKeysOff.Store(on)
+	if on {
+		ebiten.RunOnMainThread(catchTab)
+	}
 	k := hotKeys()
 	if k.connection != 0 && k.mode != 0 {
 		c, _, _ := purego.SyscallN(k.connection)
@@ -101,7 +138,7 @@ func restoreDockKeys() {
 	os.Remove(dockKeysOff)
 }
 
-var systemKeysOff bool
+var systemKeysOff atomic.Bool
 
 func pickFiles(title string) ([]string, error) {
 	script := `set out to ""

@@ -57,6 +57,7 @@ type forwarder struct {
 	rel      bool // game mouse: movements, with the pointer locked
 	off      bool // only watch
 	captured bool // it is locked
+	settled  bool // and has moved since
 	hooking  bool // keys of the system are for the host as well
 	hooked   bool // for that, all keys come from the hook
 
@@ -91,21 +92,18 @@ func (f *forwarder) run(u *ui, box rect, overBar bool) {
 	now := u.now
 
 	// Keyboard.
-	if f.hooked {
-		for more := true; more; {
-			select {
-			case k := <-hookedKeys:
-				f.key(k.code, k.down, now)
-			default:
-				more = false
-			}
-		}
-	} else {
+	if !f.hooked {
 		for _, k := range inpututil.AppendJustPressedKeys(nil) {
 			if c := keyCodes[k]; c != 0 {
 				f.key(c, true, now)
 			}
 		}
+	}
+	for len(hookedKeys) > 0 { // on a Mac only those that the window does not get
+		k := <-hookedKeys
+		f.key(k.code, k.down, now)
+	}
+	if !f.hooked {
 		for _, k := range inpututil.AppendJustReleasedKeys(nil) {
 			if c := keyCodes[k]; c != 0 {
 				f.key(c, false, now)
@@ -133,14 +131,18 @@ func (f *forwarder) run(u *ui, box rect, overBar bool) {
 	if f.rel {
 		if !f.captured {
 			if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) && !overBar && box.has(x, y) {
-				f.captured = true
+				f.captured, f.settled = true, false
 				ebiten.SetCursorMode(ebiten.CursorModeCaptured)
 				f.x, f.y = ebiten.CursorPositionF()
 			}
 		} else {
 			px, py := ebiten.CursorPositionF()
 			dx, dy := math.Trunc(px-f.x), math.Trunc(py-f.y)
-			if dx != 0 || dy != 0 {
+			if !f.settled && (dx != 0 || dy != 0) {
+				// The way to the middle of the window can be part of the
+				// first movement.
+				f.settled, f.x, f.y = true, px, py
+			} else if dx != 0 || dy != 0 {
 				f.send(stream.InputEvent{Type: stream.InputMouseRel, X: int32(dx), Y: int32(dy)})
 				f.x, f.y = f.x+dx, f.y+dy
 			}
@@ -300,12 +302,12 @@ func (f *forwarder) hook(on bool) {
 		return
 	}
 	f.hooking = on
+	for len(hookedKeys) > 0 {
+		<-hookedKeys
+	}
 	was := f.hooked
 	if f.hooked = hookKeys(on) && on; f.hooked == was {
 		return
-	}
-	for len(hookedKeys) > 0 {
-		<-hookedKeys
 	}
 	// What is down now was seen by one side only.
 	for _, c := range f.held {

@@ -522,6 +522,7 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 		rec.mu.Unlock()
 		d.picture("real-failed")
 		realPicture(t, what)
+		d.sync(func() { t.Log(systemKeysSeen()) })
 	}
 	key := func(what string, code uint16, press ...uint16) {
 		t.Helper()
@@ -538,6 +539,7 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 			w, h, x, y, d.a.scale, ebiten.IsFocused(), d.a.cur.sound != nil, d.a.cur.pic.decoder(), d.a.cur.pic.took(), d.a.cur.fps, d.a.cur.stats)
 	})
 
+	d.sync(watchSystemKeys)
 	// Not in the middle, where the system may have a question of its own.
 	const px, py = .2, .75
 	click(px, py)
@@ -613,6 +615,8 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 	click(px, py)
 	d.until("the locked pointer", func() bool { return d.a.cur.input.captured })
 	time.Sleep(300 * time.Millisecond)
+	in.Inject(&stream.InputEvent{Type: stream.InputMouseRel, X: 20, Y: 5})
+	time.Sleep(300 * time.Millisecond)
 	rec.clear()
 	for range 10 {
 		in.Inject(&stream.InputEvent{Type: stream.InputMouseRel, X: 20, Y: 5})
@@ -629,6 +633,9 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 	}
 	rec.mu.Unlock()
 	t.Logf("moved the mouse by 200, 50; the host was told %d, %d", sx, sy)
+	if sx < 100 || sx > 800 || sy < 20 || sy > 200 { // the system may speed it up
+		t.Error("the pointer jumped")
+	}
 	keys(kCtrl, kAlt, kShift, kM)
 	d.until("the free pointer", func() bool { return !d.a.cur.input.captured && !d.a.cur.input.rel })
 	d.sync(func() { checkSystemKeys(t, true) })
