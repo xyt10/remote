@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"golang.org/x/net/websocket"
 
 	"github.com/xyt10/remote/internal/coord"
@@ -340,7 +341,9 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 		for {
 			m, err := stream.ReadMsg(ctrl)
 			if err != nil {
-				if ctx.Err() == nil {
+				// Closing it here is the usual end, not a loss.
+				var closed *quic.ApplicationError
+				if ctx.Err() == nil && !(errors.As(err, &closed) && !closed.Remote) {
 					c.logf("client: connection to %s lost: %v", hello.Name, err)
 				}
 				out.json(map[string]any{"type": "error", "error": "connection to host lost"})

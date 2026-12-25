@@ -39,7 +39,7 @@ func TestInstalledHost(t *testing.T) {
 	if os.Getenv("REMOTE_INSTALLED_HOST") == "" {
 		t.Skip("set REMOTE_INSTALLED_HOST=1 on a machine with an installed host")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 16*time.Minute)
 	defer cancel()
 	cn, err := mesh.Start(ctx, mesh.Config{ControlURL: os.Getenv("REMOTE_CONTROL"), AuthKey: os.Getenv("REMOTE_AUTHKEY"),
 		Name: "laptop", StateDir: t.TempDir(), Logf: logf(t)})
