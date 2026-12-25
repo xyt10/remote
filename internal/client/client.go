@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"golang.org/x/net/websocket"
 
 	"github.com/xyt10/remote/internal/coord"
@@ -340,6 +341,11 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 		for {
 			m, err := stream.ReadMsg(ctrl)
 			if err != nil {
+				// Closing it here is the usual end, not a loss.
+				var closed *quic.ApplicationError
+				if ctx.Err() == nil && !(errors.As(err, &closed) && !closed.Remote) {
+					c.logf("client: connection to %s lost: %v", hello.Name, err)
+				}
 				out.json(map[string]any{"type": "error", "error": "connection to host lost"})
 				return
 			}
@@ -482,8 +488,10 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 		if !validInput(b) {
 			continue
 		}
-		input.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		// This waits while the network is gone. QUIC ends it when the
+		// connection does not come back (mesh.QUICConfig).
 		if _, err := input.Write(b); err != nil {
+			c.logf("client: connection to %s lost while sending input: %v", hello.Name, err)
 			out.json(map[string]any{"type": "error", "error": "connection to host lost"})
 			return
 		}

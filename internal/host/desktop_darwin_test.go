@@ -75,3 +75,5 @@ func playSound(t *testing.T, file string) func() {
 }
 
 func pinWindowVisible(*testing.T) bool { return true } // see the picture
+
+func editorState() string { return "?" }

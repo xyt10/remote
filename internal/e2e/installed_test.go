@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"image/jpeg"
 	"io"
 	"net/http"
@@ -38,7 +39,7 @@ func TestInstalledHost(t *testing.T) {
 	if os.Getenv("REMOTE_INSTALLED_HOST") == "" {
 		t.Skip("set REMOTE_INSTALLED_HOST=1 on a machine with an installed host")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 16*time.Minute)
 	defer cancel()
 	cn, err := mesh.Start(ctx, mesh.Config{ControlURL: os.Getenv("REMOTE_CONTROL"), AuthKey: os.Getenv("REMOTE_AUTHKEY"),
 		Name: "laptop", StateDir: t.TempDir(), Logf: logf(t)})
@@ -420,8 +421,9 @@ func TestInstalledHost(t *testing.T) {
 			t.Fatal("the host of the other user does not show up")
 		}
 	}
-	// Longer looks from here on: a Mac is very busy after the first sign-in
-	// of a user, and may manage only two pictures a second.
+	// A Mac is very busy after the first sign-in of a user, and longer looks
+	// from here on allow for a rest of that.
+	settle(t)
 	watch("jpeg", "signed-in", 10*time.Second, nil)
 	if runtime.GOOS == "darwin" {
 		// The same question again, a little higher.
@@ -441,6 +443,7 @@ func TestInstalledHost(t *testing.T) {
 		}
 		// Back to the sign-in screen, and in again: this user's host was
 		// only waiting.
+		settle(t)
 		leaveAgain(t)
 		time.Sleep(12 * time.Second)
 		name = first
@@ -450,6 +453,23 @@ func TestInstalledHost(t *testing.T) {
 		name = "second"
 		watch("jpeg", "signed-in-again", 10*time.Second, nil)
 	}
+}
+
+// settle waits until a Mac has caught up with its work, so that the test does
+// not judge the host by a computer that hardly answers at all.
+func settle(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	load := func() float64 {
+		out, _ := exec.Command("sysctl", "-n", "vm.loadavg").Output() // { 2.10 3.20 4.30 }
+		var one float64
+		fmt.Sscanf(strings.TrimSpace(string(out)), "{ %f", &one)
+		return one
+	}
+	start, before := time.Now(), load()
+	within(3*time.Minute, func() bool { return load() < 2*float64(runtime.NumCPU()) })
+	t.Logf("load %.1f on %d processors, %.1f after %v", before, runtime.NumCPU(), load(), time.Since(start).Round(time.Second))
 }
 
 func within(d time.Duration, f func() bool) bool {
