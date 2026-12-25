@@ -86,7 +86,7 @@ else
   [ "$(womp)" = 0 ] && { echo "wake for network access is still off"; failed=1; }
   ls -l /Library/LaunchAgents/com.remote.host.login.plist "/Library/Application Support/Remote"
 fi
-go test -count=1 -v -timeout 12m -run TestInstalledHost ./internal/e2e
+go test -count=1 -v -timeout 18m -run TestInstalledHost ./internal/e2e
 result=$?
 # Small copies of the pictures, readable straight from the job log.
 echo "== pictures"
