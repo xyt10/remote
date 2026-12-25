@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -79,18 +81,22 @@ func logf(t *testing.T) func(string, ...any) {
 // freeAddr finds a port that is free for TCP and for UDP: the coordinator
 // uses both. Windows keeps whole ranges of either for itself.
 func freeAddr(t *testing.T) string {
+	t.Helper()
 	var err error
-	for range 50 {
+	for range 200 {
+		// Not from the system: Windows hands out ports in a row, which may
+		// all be in such a range.
+		addr := fmt.Sprintf("127.0.0.1:%d", 10000+rand.IntN(22000))
 		var ln net.Listener
-		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+		if ln, err = net.Listen("tcp", addr); err != nil {
 			continue
 		}
 		var pc net.PacketConn
-		pc, err = net.ListenPacket("udp", ln.Addr().String())
+		pc, err = net.ListenPacket("udp", addr)
 		ln.Close()
 		if err == nil {
 			pc.Close()
-			return ln.Addr().String()
+			return addr
 		}
 	}
 	t.Fatal(err)
