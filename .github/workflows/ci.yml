@@ -254,7 +254,7 @@ jobs:
           pid=$(pgrep -f 'Remote.app/Contents/MacOS/remote')
           lsappinfo info -only name,ApplicationType,pid "$(lsappinfo front)" || true
           ps -o pid,time,command -p "$pid"
-          osascript -e 'tell application id "io.github.xyt10.remote" to quit' || kill "$pid"
+          osascript -e 'tell application id "io.github.xyt10.remote" to quit'
           sleep 5
           if pgrep -f 'Remote.app/Contents/MacOS/remote'; then echo "still running"; exit 1; fi
       - uses: actions/upload-artifact@v4

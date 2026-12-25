@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -393,9 +394,13 @@ func TestWindow(t *testing.T) {
 	time.Sleep(400 * time.Millisecond)
 	d.picture("stream")
 	d.click("操作")
-	d.see("切换窗口")
+	swap := "切换窗口"
+	if runtime.GOOS == "darwin" {
+		swap = "切换应用"
+	}
+	d.see(swap)
 	d.picture("stream-keys")
-	d.click("切换窗口")
+	d.click(swap)
 	d.until("the keys", func() bool {
 		return inj.has(func(e stream.InputEvent) bool { return e.Type == stream.InputKey && e.Code == kTab && e.Down })
 	})
@@ -431,6 +436,7 @@ func TestWindow(t *testing.T) {
 	r := d.see("study-pc")
 	d.feed(input{x: r.x, y: r.y, menu: true})
 	d.click("改名…")
+	d.see("给 study-pc 起个名字")
 	d.sync(func() { d.a.dialog.(*askDialog).value = "书房" })
 	d.click("保存")
 	r = d.see("书房")

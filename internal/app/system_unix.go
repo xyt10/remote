@@ -36,3 +36,6 @@ func pickFiles(title string) ([]string, error) {
 	}
 	return strings.FieldsFunc(string(out), func(r rune) bool { return r == '\n' }), nil
 }
+
+// onSystemQuit is for the Mac.
+func onSystemQuit(func()) {}

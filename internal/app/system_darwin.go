@@ -4,10 +4,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
 )
 
 func systemDark() bool {
@@ -72,4 +75,27 @@ return out`
 		return nil, err
 	}
 	return strings.FieldsFunc(string(out), func(r rune) bool { return r == '\n' }), nil
+}
+
+// onSystemQuit lets the system end the program, when somebody signs out,
+// restarts or quits it from the Dock, and calls f before. The window library
+// closes the window as well but answers no, which stops the others.
+func onSystemQuit(f func()) {
+	lib, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+	if err != nil {
+		return
+	}
+	replace, err := purego.Dlsym(lib, "class_replaceMethod")
+	class := objc.GetClass("GLFWApplicationDelegate")
+	if err != nil || class == 0 {
+		return
+	}
+	const terminateNow = 1
+	answer := objc.NewIMP(func(objc.ID, objc.SEL, objc.ID) uintptr {
+		f()
+		return terminateNow
+	})
+	types := []byte("Q@:@\x00")
+	purego.SyscallN(replace, uintptr(class), uintptr(objc.RegisterName("applicationShouldTerminate:")), uintptr(answer), uintptr(unsafe.Pointer(&types[0])))
+	runtime.KeepAlive(types)
 }

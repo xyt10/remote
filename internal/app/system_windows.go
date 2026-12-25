@@ -185,3 +185,6 @@ func pickFiles(title string) ([]string, error) {
 	}
 	return parts[1:], nil
 }
+
+// onSystemQuit is for the Mac.
+func onSystemQuit(func()) {}

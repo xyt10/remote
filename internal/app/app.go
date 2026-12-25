@@ -103,6 +103,7 @@ type app struct {
 	frames   chan struct{} // a new picture is there
 	fpsMode  int
 	closing  bool
+	running  bool
 	shot     func(*ebiten.Image) // takes a picture of the next frame
 	files    uploads
 	browsers map[string]*fileBrowser // by host
@@ -183,6 +184,28 @@ func Run(o Options) error {
 		return fmt.Errorf("%w: %v", ErrNoWindow, err)
 	}
 	return nil
+}
+
+// leaveNow says goodbye to the other computers when the system ends the
+// program without asking. The system calls it while the loop waits for it to
+// handle its events, so nothing else uses a.
+func (a *app) leaveNow() {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, v := range a.views {
+			if v.sess != nil {
+				v.sess.Close()
+			}
+		}
+		if a.node != nil {
+			a.node.Close()
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+	}
 }
 
 func (a *app) settingsPath() string { return filepath.Join(a.o.Dir, "settings.json") }
@@ -430,6 +453,10 @@ func (a *app) Update() error {
 			}
 		}
 		return ebiten.Termination
+	}
+	if !a.running {
+		a.running = true
+		onSystemQuit(a.leaveNow)
 	}
 	a.pace()
 	for n := len(a.posts); n > 0; n-- {

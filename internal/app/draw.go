@@ -33,26 +33,30 @@ type fontFile struct {
 	index int // in a collection
 }
 
-var systemFonts = map[string]struct{ regular, bold, mono []fontFile }{
+var systemFonts = map[string]struct{ regular, bold, mono, symbols []fontFile }{
 	"windows": {
 		regular: []fontFile{{"msyh.ttc", 0}, {"msyh.ttf", 0}, {"Deng.ttf", 0}, {"simhei.ttf", 0}, {"simsun.ttc", 0}, {"msjh.ttc", 0}, {"YuGothM.ttc", 0}, {"segoeui.ttf", 0}},
 		bold:    []fontFile{{"msyhbd.ttc", 0}, {"msyhbd.ttf", 0}, {"Dengb.ttf", 0}, {"simhei.ttf", 0}, {"msjhbd.ttc", 0}},
 		mono:    []fontFile{{"consola.ttf", 0}},
+		symbols: []fontFile{{"seguisym.ttf", 0}},
 	},
 	"darwin": {
 		regular: []fontFile{{"/System/Library/Fonts/PingFang.ttc", 3}, {"/System/Library/Fonts/Hiragino Sans GB.ttc", 0}, {"/System/Library/Fonts/STHeiti Light.ttc", 1}, {"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0}},
 		bold:    []fontFile{{"/System/Library/Fonts/Hiragino Sans GB.ttc", 2}, {"/System/Library/Fonts/STHeiti Medium.ttc", 1}},
 		mono:    []fontFile{{"/System/Library/Fonts/Menlo.ttc", 0}},
+		symbols: []fontFile{{"/System/Library/Fonts/Apple Symbols.ttf", 0}, {"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0}},
 	},
 	"linux": {
 		regular: []fontFile{{"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2}, {"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 2}, {"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc", 2}, {"/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0}, {"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", 0}},
 		bold:    []fontFile{{"/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 2}, {"/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc", 2}, {"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Bold.ttc", 2}},
 		mono:    []fontFile{{"/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 0}},
+		symbols: []fontFile{{"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0}, {"/usr/share/fonts/TTF/DejaVuSans.ttf", 0}, {"/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", 0}},
 	},
 }
 
 var fonts struct {
 	latin, regular, bold, mono *text.GoTextFaceSource
+	symbols                    *text.GoTextFaceSource // the keys of a Mac: ⌘ ⌥ ⇧ ⌃
 	faces                      map[style]text.Face
 	widths                     map[measured]float64
 	wraps                      map[wrapped][]string
@@ -95,6 +99,7 @@ func loadFonts() error {
 	}
 	list := systemFonts[runtime.GOOS]
 	fonts.regular, fonts.bold, fonts.mono = loadFont(list.regular), loadFont(list.bold), loadFont(list.mono)
+	fonts.symbols = loadFont(list.symbols)
 	fonts.faces = map[style]text.Face{}
 	fonts.widths = map[measured]float64{}
 	fonts.wraps = map[wrapped][]string{}
@@ -125,6 +130,13 @@ func face(st style) text.Face {
 	only.AddUnicodeRange(0x20, 0x7e)
 	only.AddUnicodeRange(0xa0, 0xff)
 	faces := []text.Face{only}
+	if fonts.symbols != nil {
+		keys := text.NewLimitedFace(&text.GoTextFace{Source: fonts.symbols, Size: st.size})
+		for _, r := range "⌘⌥⇧⌃" {
+			keys.AddUnicodeRange(r, r)
+		}
+		faces = append(faces, keys)
+	}
 	if src := fonts.regular; src != nil {
 		if st.weight >= 600 && fonts.bold != nil {
 			src = fonts.bold
