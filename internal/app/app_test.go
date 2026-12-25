@@ -540,6 +540,12 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 	})
 
 	d.sync(watchSystemKeys)
+	if runtime.GOOS == "darwin" {
+		// On a small screen the system moves the window out from under the
+		// menu bar, and WindowPosition does not know.
+		d.sync(func() { x, _ := ebiten.WindowPosition(); ebiten.SetWindowPosition(x, 80) })
+		time.Sleep(500 * time.Millisecond)
+	}
 	// Not in the middle, where the system may have a question of its own.
 	const px, py = .2, .75
 	click(px, py)
