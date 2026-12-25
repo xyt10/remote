@@ -4,6 +4,7 @@ package host
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -106,6 +107,35 @@ func waitForEditor(t *testing.T) {
 		}
 	}
 	t.Logf("the editor was ready after %v, the longest wait for an answer was %v", time.Since(start).Round(time.Millisecond), slowest.Round(time.Millisecond))
+}
+
+// editorState tells which window is in front and has the focus, and how much
+// text is in each of its text boxes (the new Notepad has one for every tab).
+func editorState() string {
+	class := func(h uintptr) string {
+		var c [64]uint16
+		procGetClassName.Call(h, uintptr(unsafe.Pointer(&c[0])), uintptr(len(c)))
+		return windows.UTF16ToString(c[:])
+	}
+	length := func(h uintptr) int {
+		const wmGetTextLength, abortIfHung = 0x0E, 2
+		var n uintptr
+		if r, _, _ := procSendMessageTimeout.Call(h, wmGetTextLength, 0, 0, abortIfHung, 1000, uintptr(unsafe.Pointer(&n))); r == 0 {
+			return -1
+		}
+		return int(n)
+	}
+	front, _, _ := procGetForeground.Call()
+	focus := focusedWindow()
+	s := fmt.Sprintf("front %#x %s, focus %#x %s", front, class(front), focus, class(focus))
+	windows.EnumChildWindows(windows.HWND(front), windows.NewCallback(func(h, _ uintptr) uintptr {
+		if c := class(h); strings.Contains(c, "Edit") {
+			visible, _, _ := procIsVisible.Call(h)
+			s += fmt.Sprintf("; %#x %s visible %d, %d characters", h, c, visible, length(h))
+		}
+		return 1
+	}), nil)
+	return s
 }
 
 func noSoundCard(err error) bool { return strings.Contains(err.Error(), "no default playback device") }

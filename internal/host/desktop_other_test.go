@@ -23,3 +23,5 @@ func noSoundCard(error) bool                     { return false }
 func playSound(t *testing.T, file string) func() { return func() {} }
 
 func pinWindowVisible(*testing.T) bool { return true }
+
+func editorState() string { return "?" }

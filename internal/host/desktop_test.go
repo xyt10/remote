@@ -280,13 +280,16 @@ func TestDesktopTyping(t *testing.T) {
 	}
 	cb := newClipboard()
 	cb.Write("nothing copied")
+	state := []string{"before typing: " + editorState()}
 	press(42, 35) // Shift+H
 	press(23)     // i
 	press(57)     // space
+	state = append(state, "after the keys: "+editorState())
 	const text = "你好 café 😀 Zażółć"
 	inj.Inject(&stream.InputEvent{Type: stream.InputText, Text: text})
 	waitForEditor(t)
 	time.Sleep(time.Second)
+	state = append(state, "after the text: "+editorState())
 	mod := uint16(29) // Ctrl
 	if runtime.GOOS == "darwin" {
 		mod = 125 // Command
@@ -304,7 +307,8 @@ func TestDesktopTyping(t *testing.T) {
 		saveShot(t, shot, b)
 	}
 	if !ok {
-		t.Errorf("the editor contains %q, want %q", got, "Hi "+text)
+		state = append(state, "in the end: "+editorState())
+		t.Errorf("the editor contains %q, want %q\n%s", got, "Hi "+text, strings.Join(state, "\n"))
 	}
 }
 
