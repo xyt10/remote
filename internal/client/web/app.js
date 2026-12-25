@@ -141,7 +141,7 @@ async function startSession(hostName) {
   let codec = settings.codec;
   if (codec === 'h264' && !(await h264Supported())) {
     codec = 'jpeg';
-    toast('这个浏览器不能解码 H.264，已改用 JPEG 兼容模式。最新版的 Chrome、Edge 或 Safari 画面更流畅。', 8000);
+    toast('这里不能解码 H.264，已改用 JPEG 兼容模式。更新系统，或者换成最新版的 Chrome、Edge 打开，画面会更流畅。', 8000);
   }
   const [w, h] = settings.res.split('x').map(Number);
   sess = new Session(hostName, {
@@ -291,7 +291,7 @@ class Session {
         if (manual) toast('已把本机剪贴板发送到主机');
       }
     } catch (e) {
-      if (manual) toast('浏览器不允许读取剪贴板：' + e.message);
+      if (manual) toast('不能读取剪贴板：' + e.message);
       else this.clipAuto = false; // denied: stop asking every second
     }
   }
@@ -717,6 +717,9 @@ function toast(msg, ms = 2500) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.hidden = true), ms);
 }
+
+// The program's own window reports finished downloads this way.
+addEventListener('remote-toast', (e) => toast(e.detail, 5000));
 
 // ---------- shortcut menu ----------
 // evdev codes

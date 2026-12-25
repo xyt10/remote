@@ -3,7 +3,7 @@
 //
 //	remote coord   coordination server: node registry, NAT traversal, relay
 //	remote host    on the machine to be controlled: capture, encode, stream
-//	remote client  on the machine you sit at: view and control in a browser
+//	remote client  on the machine you sit at: view and control in a window
 package main
 
 import (
@@ -38,11 +38,11 @@ var version = "dev"
 
 const usage = `remote %s — 自托管远程桌面（组网 + 串流 + 客户端）
 
-用法（双击程序，或者用 remote start，可以在网页里完成设置）:
-  remote start            打开设置网页：加入网络、安装主机、打开客户端
+用法（双击程序，或者用 remote start，可以在窗口里完成设置）:
+  remote start            打开设置窗口：加入网络、安装主机、打开客户端
   remote coord  [flags]   运行协调服务器（放在一台有公网 IP 的机器上，类似 Tailscale 控制面 + DERP 中继）
   remote host   [flags]   在被控电脑上运行：抓屏、编码、串流、注入键鼠（类似 Sunshine）
-  remote client [flags]   在你手边的电脑上运行：浏览器里看画面、操作（类似 Moonlight）
+  remote client [flags]   在你手边的电脑上运行：打开窗口，看画面、操作（类似 Moonlight）
   remote peers  [flags]   列出网络里的设备和连接路径
   remote wake 主机名      远程开机：唤醒一台睡眠或关机的主机（Wake-on-LAN）
   remote setup            在被控电脑上运行一次：准备内置的 ffmpeg、安装需要的驱动（手柄、声音、键鼠权限）
@@ -108,6 +108,8 @@ func main() {
 		err = runSetup(os.Args[2:])
 	case "licenses":
 		err = runLicenses()
+	case "window": // our own window, see window.go
+		err = runWindow(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Println(version)
 		fmt.Print(bundledSummary())
@@ -253,13 +255,15 @@ type clientOpts struct {
 	nf          nodeFlags
 	ui, connect string
 	open        bool
+	browser     bool
 }
 
 func clientFlagSet(o *clientOpts) *flag.FlagSet {
 	fs := flag.NewFlagSet("client", flag.ExitOnError)
 	o.nf.register(fs, "client", 0)
 	fs.StringVar(&o.ui, "ui", "127.0.0.1:47989", "本地网页地址")
-	fs.BoolVar(&o.open, "open", true, "自动打开浏览器")
+	fs.BoolVar(&o.open, "open", true, "自动打开窗口")
+	fs.BoolVar(&o.browser, "browser", false, "在浏览器里打开，不用程序自己的窗口")
 	fs.StringVar(&o.connect, "connect", "", "打开后直接连接这台主机")
 	return fs
 }
@@ -337,6 +341,8 @@ func runClient(ctx context.Context, args []string) error {
 // serveClient runs the client; wrap, if set, gets to see its web requests.
 func serveClient(ctx context.Context, o *clientOpts, wrap func(http.Handler) http.Handler) error {
 	nf := &o.nf
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 
 	node, err := nf.start(ctx, false)
 	if err != nil {
@@ -362,7 +368,10 @@ func serveClient(ctx context.Context, o *clientOpts, wrap func(http.Handler) htt
 	if o.open {
 		go func() {
 			node.WaitNetMap(ctx)
-			openBrowser(url)
+			// Whoever closes the window is done.
+			if openPage(ctx, url, o.browser) && os.Args[1] != "autostart" {
+				stop()
+			}
 		}()
 	}
 	err = srv.Serve(ln)
