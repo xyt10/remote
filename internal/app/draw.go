@@ -44,7 +44,7 @@ var systemFonts = map[string]struct{ regular, bold, mono, symbols []fontFile }{
 		regular: []fontFile{{"/System/Library/Fonts/PingFang.ttc", 3}, {"/System/Library/Fonts/Hiragino Sans GB.ttc", 0}, {"/System/Library/Fonts/STHeiti Light.ttc", 1}, {"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0}},
 		bold:    []fontFile{{"/System/Library/Fonts/Hiragino Sans GB.ttc", 2}, {"/System/Library/Fonts/STHeiti Medium.ttc", 1}},
 		mono:    []fontFile{{"/System/Library/Fonts/Menlo.ttc", 0}},
-		symbols: []fontFile{{"/System/Library/Fonts/Apple Symbols.ttf", 0}, {"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0}},
+		symbols: []fontFile{{"/System/Library/Fonts/LucidaGrande.ttc", 0}, {"/System/Library/Fonts/Menlo.ttc", 0}},
 	},
 	"linux": {
 		regular: []fontFile{{"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2}, {"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 2}, {"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc", 2}, {"/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0}, {"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", 0}},

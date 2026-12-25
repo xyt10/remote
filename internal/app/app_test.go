@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"math"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -140,7 +142,7 @@ func (d *driver) hooks() *testHooks {
 				if len(d.in) > 1 {
 					d.in = d.in[1:]
 				} else {
-					d.in[0].pressed, d.in[0].released, d.in[0].keys, d.in[0].wheel = false, false, nil, 0
+					d.in[0].pressed, d.in[0].released, d.in[0].menu, d.in[0].keys, d.in[0].wheel = false, false, false, nil, 0
 				}
 			}
 		},
@@ -519,6 +521,7 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 		t.Errorf("%s did not arrive; the last events: %+v", what, rec.events[max(0, n-6):])
 		rec.mu.Unlock()
 		d.picture("real-failed")
+		realPicture(t, what)
 	}
 	key := func(what string, code uint16, press ...uint16) {
 		t.Helper()
@@ -535,14 +538,25 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 			w, h, x, y, d.a.scale, ebiten.IsFocused(), d.a.cur.sound != nil, d.a.cur.pic.decoder(), d.a.cur.pic.took(), d.a.cur.fps, d.a.cur.stats)
 	})
 
-	click(.5, .5)
+	// Not in the middle, where the system may have a question of its own.
+	const px, py = .2, .75
+	click(px, py)
 	if !focused() {
 		t.Error("a click does not give the window the keyboard")
+		realPicture(t, "no-focus")
 	}
+	var wantX, wantY float64
+	d.sync(func() {
+		u := d.a.u
+		pic := fit(rect{0, 0, u.w, u.h}, 1280, 720)
+		wantX, wantY = (u.w*px-pic.x)/pic.w*65535, (u.h*py-pic.y)/pic.h*65535
+	})
 	rec.clear()
-	click(.5, .5)
-	near := func(v int32) bool { return v > 32767-400 && v < 32767+400 }
-	arrived("the pointer", func(e stream.InputEvent) bool { return e.Type == stream.InputMouseAbs && near(e.X) && near(e.Y) })
+	click(px, py)
+	near := func(v int32, want float64) bool { return math.Abs(float64(v)-want) < 400 }
+	arrived("the pointer", func(e stream.InputEvent) bool {
+		return e.Type == stream.InputMouseAbs && near(e.X, wantX) && near(e.Y, wantY)
+	})
 	arrived("a click", func(e stream.InputEvent) bool { return e.Type == stream.InputMouseBtn && e.Button == 0 && !e.Down })
 	in.Inject(&stream.InputEvent{Type: stream.InputScroll, Y: -120})
 	arrived("the wheel", func(e stream.InputEvent) bool { return e.Type == stream.InputScroll && e.Y < 0 })
@@ -578,10 +592,12 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 	d.until("full screen", func() bool { return ebiten.IsFullscreen() })
 	time.Sleep(1500 * time.Millisecond)
 	d.picture("real-full")
-	click(.5, .5)
+	click(px, py)
+	d.sync(func() { checkSystemKeys(t, false) })
 	key("the Windows key", kMeta, kMeta)
 	key("Alt+Tab", kTab, kAlt, kTab)
 	key("Command Tab", kTab, kMeta, kTab)
+	key("Command Space", kSpace, kMeta, kSpace)
 	time.Sleep(500 * time.Millisecond)
 	if !focused() {
 		t.Error("the system took a key for itself")
@@ -590,9 +606,11 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 	d.until("a window again", func() bool { return !ebiten.IsFullscreen() })
 	time.Sleep(1500 * time.Millisecond)
 
+	d.sync(func() { checkSystemKeys(t, true) })
+
 	// Game mouse.
 	keys(kCtrl, kAlt, kShift, kM)
-	click(.5, .5)
+	click(px, py)
 	d.until("the locked pointer", func() bool { return d.a.cur.input.captured })
 	time.Sleep(300 * time.Millisecond)
 	rec.clear()
@@ -613,7 +631,19 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 	t.Logf("moved the mouse by 200, 50; the host was told %d, %d", sx, sy)
 	keys(kCtrl, kAlt, kShift, kM)
 	d.until("the free pointer", func() bool { return !d.a.cur.input.captured && !d.a.cur.input.rel })
+	d.sync(func() { checkSystemKeys(t, true) })
 	d.picture("real")
+}
+
+// realPicture takes one of the whole screen, to see what is in the way.
+func realPicture(t *testing.T, name string) {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	p := filepath.Join(pictureDir, "screen-"+strings.ReplaceAll(name, " ", "-")+".jpg")
+	if out, err := exec.Command("screencapture", "-x", "-t", "jpg", p).CombinedOutput(); err != nil {
+		t.Logf("screencapture: %v %s", err, out)
+	}
 }
 
 func (r *recorder) clear() { r.mu.Lock(); r.events = nil; r.mu.Unlock() }

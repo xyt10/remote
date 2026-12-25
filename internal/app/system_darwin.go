@@ -25,36 +25,80 @@ func downloadsDir() string {
 
 var hookedKeys = make(chan keyEvent)
 
-var hotKeys = sync.OnceValue(func() func(on bool) {
-	lib, err := purego.Dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
-	if err != nil {
-		return nil
-	}
-	conn, err1 := purego.Dlsym(lib, "CGSMainConnectionID")
-	mode, err2 := purego.Dlsym(lib, "CGSSetGlobalHotKeyOperatingMode")
-	if err1 != nil || err2 != nil {
-		return nil
-	}
-	return func(on bool) {
-		m := uintptr(1) // disabled
-		if on {
-			m = 0
+// The window server's switches for the system's own shortcuts.
+var hotKeys = sync.OnceValue(func() (k struct{ connection, mode, isOn, set uintptr }) {
+	var libs []uintptr
+	for _, p := range []string{"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"} {
+		if lib, err := purego.Dlopen(p, purego.RTLD_LAZY|purego.RTLD_GLOBAL); err == nil {
+			libs = append(libs, lib)
 		}
-		c, _, _ := purego.SyscallN(conn)
-		purego.SyscallN(mode, c, m)
 	}
+	find := func(name string) uintptr {
+		for _, lib := range libs {
+			if f, err := purego.Dlsym(lib, name); err == nil {
+				return f
+			}
+		}
+		return 0
+	}
+	k.connection, k.mode = find("CGSMainConnectionID"), find("CGSSetGlobalHotKeyOperatingMode")
+	k.isOn, k.set = find("CGSIsSymbolicHotKeyEnabled"), find("CGSSetSymbolicHotKeyEnabled")
+	return k
 })
+
+// The Dock's: ⌘ Tab, ⌘ ⇧ Tab, and ⌘ with the key above Tab.
+var dockKeys = []uintptr{1, 2, 6}
+
+// The Dock's keys stay off when a program that switched them off dies, until
+// somebody signs out. This file says that it was us.
+var dockKeysOff = filepath.Join(os.TempDir(), "remote-dock-keys-off")
 
 // hookKeys keeps the system from using shortcuts such as ⌘ Tab and ⌘ Space
 // itself. The keys then arrive the normal way, so it returns false.
 func hookKeys(on bool) bool {
-	if on != systemKeysOff {
-		if f := hotKeys(); f != nil {
-			f(!on)
-			systemKeysOff = on
+	if on == systemKeysOff {
+		return !on
+	}
+	systemKeysOff = on
+	k := hotKeys()
+	if k.connection != 0 && k.mode != 0 {
+		c, _, _ := purego.SyscallN(k.connection)
+		off := uintptr(0)
+		if on {
+			off = 1
+		}
+		purego.SyscallN(k.mode, c, off)
+	}
+	if k.isOn == 0 || k.set == 0 {
+		return !on
+	}
+	if !on {
+		restoreDockKeys()
+		return true
+	}
+	for _, key := range dockKeys { // somebody may not want to have them at all
+		if is, _, _ := purego.SyscallN(k.isOn, key); is&0xff == 0 {
+			return false
 		}
 	}
-	return !on
+	if os.WriteFile(dockKeysOff, nil, 0o600) == nil {
+		for _, key := range dockKeys {
+			purego.SyscallN(k.set, key, 0)
+		}
+	}
+	return false
+}
+
+func restoreDockKeys() {
+	if _, err := os.Stat(dockKeysOff); err != nil {
+		return
+	}
+	if k := hotKeys(); k.set != 0 {
+		for _, key := range dockKeys {
+			purego.SyscallN(k.set, key, 1)
+		}
+	}
+	os.Remove(dockKeysOff)
 }
 
 var systemKeysOff bool
@@ -81,6 +125,7 @@ return out`
 // restarts or quits it from the Dock, and calls f before. The window library
 // closes the window as well but answers no, which stops the others.
 func onSystemQuit(f func()) {
+	restoreDockKeys() // after a crash
 	lib, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
 	if err != nil {
 		return
@@ -92,6 +137,7 @@ func onSystemQuit(f func()) {
 	}
 	const terminateNow = 1
 	answer := objc.NewIMP(func(objc.ID, objc.SEL, objc.ID) uintptr {
+		hookKeys(false)
 		f()
 		return terminateNow
 	})

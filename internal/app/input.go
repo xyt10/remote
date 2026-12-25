@@ -57,7 +57,8 @@ type forwarder struct {
 	rel      bool // game mouse: movements, with the pointer locked
 	off      bool // only watch
 	captured bool // it is locked
-	hooked   bool // all keys come from the hook
+	hooking  bool // keys of the system are for the host as well
+	hooked   bool // for that, all keys come from the hook
 
 	held       []uint16
 	buttons    [5]bool
@@ -295,13 +296,14 @@ func (f *forwarder) release() {
 }
 
 func (f *forwarder) hook(on bool) {
-	if on == f.hooked {
+	if on == f.hooking {
 		return
 	}
-	if !hookKeys(on) && on {
+	f.hooking = on
+	was := f.hooked
+	if f.hooked = hookKeys(on) && on; f.hooked == was {
 		return
 	}
-	f.hooked = on
 	for len(hookedKeys) > 0 {
 		<-hookedKeys
 	}
