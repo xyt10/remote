@@ -14,7 +14,7 @@ func TestStatusText(t *testing.T) {
 		"idle": "可以被连接",
 		"streaming to my (old) laptop (h264 60fps 20000kbps)": "my (old) laptop 正在远程控制这台电脑",
 	} {
-		if got := statusText(in); got != want {
+		if got := StatusText(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}
@@ -23,7 +23,7 @@ func TestStatusText(t *testing.T) {
 func TestAdminPage(t *testing.T) {
 	page := func(pending []PendingPIN, clients []PairedClient) string {
 		var b bytes.Buffer
-		err := adminTmpl.Execute(&b, map[string]any{"Self": coord.Node{Name: "desk"}, "StatusText": statusText("idle"), "Pending": pending, "Clients": clients})
+		err := adminTmpl.Execute(&b, map[string]any{"Self": coord.Node{Name: "desk"}, "StatusText": StatusText("idle"), "Pending": pending, "Clients": clients})
 		if err != nil {
 			t.Fatal(err)
 		}

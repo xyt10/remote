@@ -17,6 +17,9 @@ type Clipboard interface {
 	Write(text string) error
 }
 
+// SystemClipboard is this computer's clipboard; nil if there is none.
+func SystemClipboard() Clipboard { return newClipboard() }
+
 // MaxClipboard is the largest clipboard text synced, in bytes.
 const MaxClipboard = stream.MaxClipboard
 

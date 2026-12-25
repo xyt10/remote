@@ -24,7 +24,7 @@ func (h *Host) AdminHandler() http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		adminTmpl.Execute(w, map[string]any{
 			"Self":       h.node.Self(),
-			"StatusText": statusText(h.Status()),
+			"StatusText": StatusText(h.Status()),
 			"Pending":    h.pairing.Pending(),
 			"Clients":    h.pairing.Clients(),
 		})
@@ -75,8 +75,8 @@ func sameOrigin(r *http.Request) bool {
 	return o == "" || strings.TrimPrefix(strings.TrimPrefix(o, "http://"), "https://") == r.Host
 }
 
-// statusText is Status for people.
-func statusText(s string) string {
+// StatusText is Status for people.
+func StatusText(s string) string {
 	if name, ok := strings.CutPrefix(s, "streaming to "); ok {
 		if i := strings.LastIndex(name, " ("); i > 0 {
 			name = name[:i]

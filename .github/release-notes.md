@@ -6,7 +6,8 @@
 | Windows，ARM 处理器 | `remote-windows-arm64.exe` |
 | Mac，Apple 芯片（M1 及以后） | `Remote-mac-apple-silicon.zip` |
 | Mac，Intel 芯片 | `Remote-mac-intel.zip` |
-| Linux | `remote-linux-amd64`，ARM 用 `remote-linux-arm64` |
+| Linux 桌面（带窗口） | `remote-linux-amd64-desktop`，ARM 用 `remote-linux-arm64-desktop` |
+| Linux 服务器（没有窗口，用来跑协调服务器或被控端） | `remote-linux-amd64`，ARM 用 `remote-linux-arm64` |
 
 下载后双击打开，按页面上的提示做。ffmpeg 和需要的驱动都已经在里面。每台电脑都要装同一个版本，协调服务器也是。
 

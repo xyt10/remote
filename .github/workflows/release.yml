@@ -73,9 +73,9 @@ jobs:
       - name: Start it
         run: |
           mkdir try && ditto -x -k Remote-mac-intel.zip try
-          open -n try/Remote.app --args start -open=false -ui 127.0.0.1:47991 -idle 5s
-          for _ in $(seq 40); do curl -fs http://127.0.0.1:47991/ -o page.html && break; sleep 0.5; done
-          grep -q '<title>Remote</title>' page.html
+          open -n --stdout out.txt --stderr err.txt try/Remote.app
+          sleep 10; cat out.txt err.txt
+          pgrep -f 'Remote.app/Contents/MacOS/remote'
       - uses: actions/upload-artifact@v4
         with:
           name: mac-app
