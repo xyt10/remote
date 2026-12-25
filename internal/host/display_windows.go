@@ -21,6 +21,12 @@ var (
 )
 
 // comCall calls method idx of a COM object's vtable.
+//
+// The directive keeps what the arguments point to on the heap: a variable on
+// the stack moves when the stack grows on the way to the call, and the answer
+// would be written to where it was before.
+//
+//go:uintptrescapes
 func comCall(obj uintptr, idx int, args ...uintptr) uint32 {
 	vtbl := *(*uintptr)(ptr(obj))
 	fn := *(*uintptr)(ptr(vtbl + uintptr(idx)*unsafe.Sizeof(uintptr(0))))

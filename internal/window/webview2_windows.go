@@ -55,7 +55,10 @@ var (
 // object is a COM object.
 type object struct{ vtbl *[64]uintptr }
 
-// call calls the method at index n.
+// call calls the method at index n. The directive keeps what the arguments
+// point to in one place: a variable on the stack can move before the call.
+//
+//go:uintptrescapes
 func (o *object) call(n int, args ...uintptr) error {
 	hr, _, _ := syscall.SyscallN(o.vtbl[n], append([]uintptr{uintptr(unsafe.Pointer(o))}, args...)...)
 	if int32(hr) < 0 {

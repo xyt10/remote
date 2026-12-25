@@ -52,11 +52,11 @@ func runWindow(args []string) error {
 // window was there and has been closed.
 func openPage(ctx context.Context, url string, browser bool) bool {
 	if !browser {
-		if ownWindow(ctx, url) {
+		if (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && ownWindow(ctx, url) {
 			return true
 		}
-		if appWindow(ctx, url) {
-			return true
+		if opened, closed := appWindow(ctx, url); opened {
+			return closed
 		}
 	}
 	if ctx.Err() == nil {
@@ -108,8 +108,9 @@ func ownWindow(ctx context.Context, url string) bool {
 }
 
 // appWindow uses an installed browser of the Chromium family: it can show a
-// page in a window without tabs and bars. It returns when that is closed.
-func appWindow(ctx context.Context, url string) bool {
+// page in a window without tabs and bars. It returns when that is closed, or
+// at once if a browser that was running already has taken the page over.
+func appWindow(ctx context.Context, url string) (opened, closed bool) {
 	for _, name := range appBrowsers() {
 		exe, err := exec.LookPath(name)
 		if err != nil {
@@ -124,10 +125,11 @@ func appWindow(ctx context.Context, url string) bool {
 			continue
 		}
 		err = cmd.Wait()
-		if ctx.Err() != nil || err == nil || time.Since(start) > 10*time.Second {
-			return true
+		lasted := time.Since(start) > 3*time.Second
+		if ctx.Err() != nil || err == nil || lasted {
+			return true, lasted
 		}
 		log.Printf("window: %s: %v", exe, err)
 	}
-	return false
+	return false, false
 }

@@ -3,6 +3,7 @@ package window
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"unsafe"
@@ -313,6 +314,7 @@ func (v *view) resize() {
 	r := new(rect)
 	procGetClientRect.Call(v.hwnd, uintptr(unsafe.Pointer(r)))
 	v.controller.call(ctlPutBounds, r.args()...)
+	runtime.KeepAlive(r)
 }
 
 // setFull takes the frame away and covers the screen, or puts it back.
