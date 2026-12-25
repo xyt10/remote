@@ -8,12 +8,12 @@
 | `remote host` | Sunshine | 装在**被连的电脑**上：抓屏、硬件/软件编码、打包发出去，声音一起走；收到的键鼠手柄注入系统 |
 | `remote client` | Moonlight | 装在**你手边这台**上：收画面、解码显示，把键盘鼠标手柄传回去 |
 
-一个 Go 写的可执行文件，没有 cgo，Windows / macOS / Linux 直接交叉编译。客户端界面在浏览器里，用 WebCodecs 硬件解码。
+一个 Go 写的可执行文件，没有 cgo，Windows / macOS / Linux 直接交叉编译。界面在程序自己的窗口里，不用开浏览器：窗口由系统自带的组件绘制（Windows 的 WebView2、macOS 的 WKWebView），用 WebCodecs 硬件解码。
 
 ```
          你手边的电脑                                   家里的电脑
  ┌────────────────────────┐                   ┌──────────────────────────────┐
- │ 浏览器 (WebCodecs 解码) │                   │ ffmpeg 抓屏 + H.264 编码       │
+ │ 窗口 (WebCodecs 解码)   │                   │ ffmpeg 抓屏 + H.264 编码       │
  │        ▲  │ 键鼠/手柄    │                   │   │                 ▲ 注入键鼠 │
  │  视频帧 │  ▼             │                   │   ▼                 │ (uinput/  │
  │ remote client ─────────┼── QUIC（TLS 1.3，──┼─► remote host ───────┘ SendInput)│
@@ -65,12 +65,12 @@ remote coord
 
 **2. 每台电脑：双击程序**
 
-浏览器里会打开设置页。把加入码填进去（每台只需要一次），然后：
+会打开设置窗口。把加入码填进去（每台只需要一次），然后：
 
 - 在**被连的电脑**上点"安装"。
   - Windows 会请你确认管理员权限。之后开机就能连，锁屏、登录界面、管理员确认框都能远程操作。
   - Mac 会请你输入一次管理员密码（登录界面也要能连，点"取消"就只在登录后能连），再在系统设置里打开「屏幕录制」和「辅助功能」，打开后自动生效。
-- 在**你手边的电脑**上点"打开客户端"，会列出网络里的主机，点一下就连。
+- 在**你手边的电脑**上点"打开客户端"，会列出网络里的主机，点一下就连。用完关掉窗口，程序就退出了；装好的主机在后台继续运行，不受影响。
 
 **3. 第一次连接要配对**：主机的屏幕上会弹出一个 4 位 PIN，把它输进客户端的对话框，以后就不用再输了。PIN 也显示在主机的设置页和管理页 `http://127.0.0.1:47990`。这和 Moonlight 第一次连 Sunshine 要输 PIN 是一回事：证明两台电脑都在你手上。
 
@@ -127,8 +127,9 @@ remote client -control 'http://1.2.3.4:7470#密钥'
 
 ### 客户端（Moonlight 的思路）
 
-- Go 部分负责加入网络、连主机、收数据报、FEC 重组、丢帧时要关键帧，然后通过本机 WebSocket 把完整的帧交给浏览器。
-- 浏览器用 **WebCodecs** 解码 H.264 / Opus（通常是硬件解码），画到 canvas 上；采集键盘（`KeyboardEvent.code` → 统一键码）、鼠标（绝对坐标或锁定指针的相对位移）、滚轮、触屏、手柄（Gamepad API，标准映射）。
+- Go 部分负责加入网络、连主机、收数据报、FEC 重组、丢帧时要关键帧，然后通过本机 WebSocket 把完整的帧交给界面。
+- 界面是本机网页，显示在程序自己的窗口里（`internal/window`，单独一个进程）。没有 WebView2 的 Windows 用 Edge 的无边框窗口，Linux 用已安装的 Chrome / Chromium / Edge / Brave 的无边框窗口；都没有，或者加了 `-browser`，才在默认浏览器里打开。
+- 网页用 **WebCodecs** 解码 H.264 / Opus（通常是硬件解码），画到 canvas 上；采集键盘（`KeyboardEvent.code` → 统一键码）、鼠标（绝对坐标或锁定指针的相对位移）、滚轮、触屏、手柄（Gamepad API，标准映射）。
 - 本地网页只接受 `127.0.0.1`/`localhost` 的访问，WebSocket 校验 Origin，别的网站没法借你的浏览器连到主机上。
 
 ## 串流时能做什么
@@ -137,10 +138,10 @@ remote client -control 'http://1.2.3.4:7470#密钥'
 
 | 功能 | 怎么用 | 说明 |
 |---|---|---|
-| **剪贴板同步** | 自动 | 两边复制的文字会同步到对方。Chrome / Edge 第一次会问是否允许读取剪贴板，允许后双向自动同步；Safari / Firefox 不允许网页在后台读剪贴板，主机→本机仍是自动的，本机→主机要点一下工具栏的"剪贴板"。只同步文字，最大 512 KB。 |
+| **剪贴板同步** | 自动 | 两边复制的文字会同步到对方。用程序自己的窗口不用设置。改用浏览器时，Chrome / Edge 第一次会问是否允许读取剪贴板，允许后双向自动同步；Safari / Firefox 不允许网页在后台读剪贴板，主机→本机仍是自动的，本机→主机要点一下工具栏的"剪贴板"。只同步文字，最大 512 KB。 |
 | **文件传输** | 工具栏"文件"，或直接把文件拖到画面上 | 浏览主机上的文件夹（Windows 从"此电脑"的各个盘开始），点文件即下载到本机；"上传到此文件夹"或拖进文件列表，上传到正在看的文件夹；拖到画面上，上传到主机的"下载"文件夹。同名文件不会被覆盖，会自动改名。 |
 | **多显示器** | 工具栏的显示器下拉框（主机有多块屏时出现） | 随时切换要看的屏幕，鼠标位置自动对应到那块屏；每台主机记住上次的选择。 |
-| **快捷键** | 工具栏"快捷键" | 按主机系统列出浏览器里按不出来的组合键：Windows 的 Win、Alt+Tab、Win+D、Ctrl+Shift+Esc、Alt+F4、Win+Shift+S 等；Mac 的 ⌘空格、⌘Tab、调度中心、强制退出、截图等；Linux 的 Super、Alt+Tab、Ctrl+Alt+T 等。 |
+| **快捷键** | 工具栏"快捷键" | 按主机系统列出会被本机系统拦下的组合键：Windows 的 Win、Alt+Tab、Win+D、Ctrl+Shift+Esc、Alt+F4、Win+Shift+S 等；Mac 的 ⌘空格、⌘Tab、调度中心、强制退出、截图等；Linux 的 Super、Alt+Tab、Ctrl+Alt+T 等。 |
 | **锁定主机** | 快捷键菜单里的"锁定主机屏幕" | Win+L 这类系统保留的组合键没法远程按，所以由主机直接调用系统锁屏（Windows `LockWorkStation`、Mac ⌃⌘Q、Linux `loginctl`）。 |
 | **Ctrl+Alt+Del** | 快捷键菜单（Windows 主机装成服务时出现） | 普通程序没法模拟这个组合键，由系统服务发送。 |
 | **输入文字** | 快捷键菜单里的"输入文字…" | 把一段文字按字符发过去，不受主机的键盘布局和输入法影响，适合输密码、输中文。 |
@@ -219,7 +220,8 @@ remote wake home-pc
 |---|---|---|
 | `-ui` | `127.0.0.1:47989` | 本地网页地址 |
 | `-connect` | 无 | 打开后直接连这台主机 |
-| `-open` | `true` | 自动打开浏览器 |
+| `-open` | `true` | 自动打开窗口；关掉窗口，客户端就退出 |
+| `-browser` | `false` | 在默认浏览器里打开，不用程序自己的窗口 |
 
 **`remote start`**：打开设置页，和双击程序一样。
 
@@ -249,7 +251,7 @@ remote wake home-pc
 | Linux (X11) | ✅ 需装 `xclip` 或 `xsel` | ✅ | ✅ | ✅ |
 | Linux (Wayland) | ✅ 需装 `wl-clipboard` | ✅ | 需自定义 `-capture` | ✅ |
 
-客户端（`remote client`）三个平台都一样：在 Chrome / Edge / Safari 里打开本地网页。
+客户端（`remote client`）三个平台功能一样。Windows 10 / 11 和 macOS 用系统自带的组件显示窗口，不用装东西；Linux 需要装有 Chrome、Chromium、Edge 或 Brave。
 
 ### Windows 主机
 
@@ -304,11 +306,11 @@ remote uninstall host
 - **macOS**：LaunchAgent，登录后运行，日志在 `~/Library/Logs/remote-host.log`；另有一份在登录界面运行（见上面"macOS 主机"），日志在 `/Library/Logs/remote-host-login.log`；`-as-user` 时没有后一份
 - **Linux**：图形会话里的 systemd 用户服务，登录后运行
 
-`remote install client ...` 也可以用，自启时默认不弹浏览器。
+`remote install client ...` 也可以用，自启时默认不弹窗口。
 
 ### 其他
 
-- 浏览器：最新版 Chrome / Edge / Safari 都支持 WebCodecs H.264；不支持时客户端会自动退回 JPEG 模式。
+- H.264 解码：WebView2，以及最新版 Chrome / Edge / Safari 都支持；Mac 上取决于 macOS 自带的 WebKit。不支持时客户端会自动退回 JPEG 模式。
 - 更新版本：用新程序再点一次"安装"（先点"停止并取消自启"），或者再运行一次 `remote install host`。密钥和配对都会保留。Mac 上要重新授权，见上面。
 
 ## 内置的第三方程序
@@ -322,6 +324,7 @@ remote uninstall host
 | BlackHole 2ch | macOS | 回环声卡驱动（只有 macOS 12 及更早需要） | GPL v3 | [existential.audio](https://existential.audio/blackhole/) |
 
 - 界面用的英文字体 [Archivo](https://github.com/Omnibus-Type/Archivo)（SIL OFL 1.1）直接放在仓库里（`internal/ui/files`），许可证也在 `remote licenses` 里。
+- 打开 WebView2 用的加载器来自 [go-webview2](https://github.com/wailsapp/go-webview2)（MIT）。
 - 程序因此会变大：Windows / Linux 约 60–80 MB，macOS 约 30–40 MB。第一次用到时解压到用户缓存目录（按 SHA-256 校验），以后直接用。
 - 它们都是独立的程序（ffmpeg 作为子进程调用，驱动只运行安装程序），你自己的代码不受 GPL 影响。但**分发发布版时**要附上它们的许可证（`dist/THIRD_PARTY_NOTICES-*.txt`，也可以用 `remote licenses` 查看），并按 GPL 让拿到程序的人能获得对应的 FFmpeg / BlackHole 源码。
 - 下载缓存在 `.cache/deps`，删掉它就会取最新的 ffmpeg。`BUNDLE=0 ./scripts/build.sh` 编不带内置程序的小版本；各个下载地址都可以用环境变量换掉（见 `scripts/deps.sh`）。
@@ -348,7 +351,7 @@ go run ./cmd/remote coord ... # 本地跑
 
 端到端测试（`internal/e2e`）在一个进程里起协调服务器、主机、客户端，通过客户端的网页接口完整走一遍：先输错 PIN、再输对、开始串流、收视频帧和声音包、发键鼠事件并在主机侧核对。分别覆盖了 JPEG、H.264 直连、H.264 纯中继、H.264 + 10% 丢包。另有测试检查：取消配对会立刻断开正在进行的串流并通知网页，别的设备连上又断开不会松开正在操作的那台按住的键；剪贴板双向同步；文件上传（含路径穿越、重名）、列目录、下载，以及没令牌、跨站、未配对时被拒绝；串流中途切换显示器后画面马上恢复。
 
-CI（`.github/workflows/ci.yml`）还会在 Windows Server 2025、Windows 11（ARM）、Apple 芯片和 Intel 的 Mac 的真实桌面上跑：`TestDesktop*` 抓真实屏幕、移动鼠标、按键、往记事本 / 文本编辑里打字、录系统声音；`scripts/ci-installed-host.sh` 像用户那样安装主机，再从另一个节点连进去看画面、听声音、传文件、锁屏。Windows 上还会读回虚拟手柄的按键（只在 Windows 11 上）、点出管理员确认框并输入密码批准、输入密码解锁，以及断开当前用户后从登录界面登录。Mac 上也会切到登录界面、远程输入用户名和密码登录，再锁屏、用密码解锁。安装和卸载时还会检查远程开机的系统设置有没有改对、还原。这些机器没有显卡，所以硬件编码没有自动测试；它们是虚拟机，也没法真的关机再用网络唤醒。这些测试会动键盘鼠标，平时不运行，要设 `REMOTE_DESKTOP_TEST=1`。
+CI（`.github/workflows/ci.yml`）还会在 Windows Server 2025、Windows 11（ARM）、Apple 芯片和 Intel 的 Mac 的真实桌面上跑：`TestDesktop*` 抓真实屏幕、移动鼠标、按键、往记事本 / 文本编辑里打字、录系统声音，并打开程序自己的窗口，检查解码、剪贴板、全屏、锁定鼠标、快捷键和下载；`scripts/ci-installed-host.sh` 像用户那样安装主机，再从另一个节点连进去看画面、听声音、传文件、锁屏。Windows 上还会读回虚拟手柄的按键（只在 Windows 11 上）、点出管理员确认框并输入密码批准、输入密码解锁，以及断开当前用户后从登录界面登录。Mac 上也会切到登录界面、远程输入用户名和密码登录，再锁屏、用密码解锁。安装和卸载时还会检查远程开机的系统设置有没有改对、还原。这些机器没有显卡，所以硬件编码没有自动测试；它们是虚拟机，也没法真的关机再用网络唤醒。这些测试会动键盘鼠标，平时不运行，要设 `REMOTE_DESKTOP_TEST=1`。
 
 代码结构：
 
@@ -360,6 +363,7 @@ internal/coord      协调服务器：登记、网络图、地址发现、中继
 internal/mesh       节点：magicsock（选路）、中继客户端、钉死公钥的 TLS、QUIC
 internal/stream     串流协议：控制消息、视频分片 + Reed-Solomon FEC、输入事件
 internal/ui         三个本地网页（设置页、客户端、主机管理页）共用的样式、图标和字体
+internal/window     程序自己的窗口：WebView2 / WKWebView
 internal/host       主机：ffmpeg 抓屏编码、FLV/Ogg 拆包、JPEG 兜底、配对、键鼠注入、管理页
 internal/wol        远程开机：魔术包、网卡地址
 internal/client     客户端：会话桥接 + 网页（web/）

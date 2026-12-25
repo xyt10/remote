@@ -35,12 +35,19 @@ if [ "$RUNNER_OS" = macOS ]; then
   screencapture -x "$REMOTE_DESKTOP_OUT/permission-prompt.png" && sips -s format jpeg "$REMOTE_DESKTOP_OUT/permission-prompt.png" --out "$REMOTE_DESKTOP_OUT/permission-prompt.jpg" >/dev/null
   db="/Library/Application Support/com.apple.TCC/TCC.db"
   sudo sqlite3 "$db" "select service, client, client_type, auth_value from access where client like '%remote%'"
+  # The host must not look while the system's permission service is down: it
+  # would take that for a no, ask again, and so undo what is set here.
+  pid=$(launchctl list | awk '$3 == "com.remote.host" { print $1 }')
+  kill -STOP "$pid"
   for s in kTCCServiceScreenCapture kTCCServiceAccessibility; do
     sudo sqlite3 "$db" "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags) values ('$s', 'io.github.xyt10.remote', 0, 2, 4, 1, 0, 'UNUSED', 0)"
   done
   sudo killall tccd
+  sleep 2
+  kill -CONT "$pid"
   for _ in $(seq 20); do grep -q 重新启动以生效 "$log" && break; sleep 1; done
   sleep 5
+  sudo sqlite3 "$db" "select service, client, client_type, auth_value from access where client like '%remote%'"
 fi
 # A password this script knows, for unlocking the screen from afar (the
 # machine and its user are thrown away after the run).

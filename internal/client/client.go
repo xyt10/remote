@@ -205,6 +205,7 @@ type browserMsg struct {
 	PIN     string              `json:"pin"`
 	Video   *stream.VideoParams `json:"video"`
 	Audio   bool                `json:"audio"`
+	PCM     bool                `json:"pcm"` // the page cannot decode Opus
 	Display int                 `json:"display"`
 	Text    string              `json:"text"`
 	Action  string              `json:"action"`
@@ -367,6 +368,13 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 		}
 	}()
 
+	var opus *opusDecoder
+	if req.Audio && req.PCM {
+		if opus, err = newOpusDecoder(); err != nil {
+			c.logf("client: no sound: %v", err)
+		}
+	}
+
 	// Datagrams: video and audio.
 	ra := &stream.Reassembler{}
 	deliver := func(res stream.Result) {
@@ -400,6 +408,9 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 		}
 	}
 	go func() {
+		if opus != nil {
+			defer opus.close()
+		}
 		// No cancel here: when the connection dies, the control reader
 		// reports it to the page and ends the session.
 		for {
@@ -411,6 +422,16 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 			case len(pkt) > 0 && pkt[0] == stream.KindVideo:
 				deliver(ra.Add(pkt, time.Now()))
 			case len(pkt) > 0 && pkt[0] == stream.KindAudio:
+				if req.PCM {
+					if opus == nil {
+						continue
+					}
+					pcm, err := opus.decode(pkt[min(14, len(pkt)):])
+					if err != nil || len(pcm) == 0 {
+						continue
+					}
+					pkt = append(pkt[:14:14], pcm...)
+				}
 				out.binary(pkt)
 			}
 		}

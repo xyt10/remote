@@ -135,6 +135,30 @@ jobs:
           REMOTE_DESKTOP_TEST: "1"
           REMOTE_DESKTOP_OUT: ${{ github.workspace }}/desktop-out
         run: go test -count=1 -v -timeout 10m -run TestDesktop ./internal/host
+      # A program started from Explorer has a console of its own, and so has
+      # this one: it has to give way to the window, and closing that ends all.
+      - name: Double click (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          go build -o $env:RUNNER_TEMP\click\remote.exe ./cmd/remote
+          Start-Process $env:RUNNER_TEMP\click\remote.exe
+          $until = (Get-Date).AddSeconds(60)
+          do { Start-Sleep 1; $w = Get-Process remote -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -eq 'Remote' } until ($w -or (Get-Date) -gt $until)
+          Start-Sleep 3
+          Get-CimInstance Win32_Process -Filter "name='remote.exe'" | Format-Table ProcessId, ParentProcessId, CommandLine -Wrap
+          Get-Process | Where-Object MainWindowTitle | Format-Table Id, ProcessName, MainWindowTitle
+          New-Item -ItemType Directory -Force desktop-out | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
+          $i.Save("$pwd\desktop-out\click.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
+          if (-not $w) { Get-Content $env:APPDATA\remote\start\remote.log; throw 'no window' }
+          if ((Get-Process remote).Count -ne 2) { throw 'expected the program and its window' }
+          $w.CloseMainWindow()
+          Start-Sleep 5
+          if (Get-Process remote -ErrorAction SilentlyContinue) { throw 'still running' }
       # The way users run it: installed, started by the system, watched from
       # another node. The last step: it leaves the screen locked.
       - name: Installed host (Windows, macOS)
@@ -209,6 +233,24 @@ jobs:
           grep -q '<title>Remote</title>' page.html
           sleep 12
           if curl -fs http://127.0.0.1:47991/ -o /dev/null; then echo "still running"; exit 1; fi
+      # As with a double click: a window, and the end when it is closed.
+      - name: Open its window
+        run: |
+          open -n --stdout out.txt --stderr err.txt try/Remote.app --args start -ui 127.0.0.1:47992
+          for _ in $(seq 80); do grep -q '窗口已打开' out.txt && break; sleep 0.5; done
+          sleep 2; screencapture -x window.jpg || true
+          cat out.txt err.txt
+          grep -q '窗口已打开' out.txt
+          pkill -f 'Remote.app/Contents/MacOS/remote window'
+          sleep 3
+          if curl -fs http://127.0.0.1:47992/ -o /dev/null; then echo "still running"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: remote-mac-window
+          path: window.jpg
+          if-no-files-found: ignore
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         with:
           name: remote-mac-app

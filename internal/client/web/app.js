@@ -141,7 +141,7 @@ async function startSession(hostName) {
   let codec = settings.codec;
   if (codec === 'h264' && !(await h264Supported())) {
     codec = 'jpeg';
-    toast('这个浏览器不能解码 H.264，已改用 JPEG 兼容模式。最新版的 Chrome、Edge 或 Safari 画面更流畅。', 8000);
+    toast('这里不能解码 H.264，已改用 JPEG 兼容模式。更新系统后画面会更流畅。', 8000);
   }
   const [w, h] = settings.res.split('x').map(Number);
   sess = new Session(hostName, {
@@ -182,7 +182,7 @@ class Session {
     const ws = (this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/session`));
     ws.binaryType = 'arraybuffer';
     const display = (settings.displays || {})[host] || 0;
-    ws.onopen = () => ws.send(JSON.stringify({ type: 'connect', host, video, audio, display }));
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'connect', host, video, audio, display, pcm: !!this.audio?.pcm }));
     ws.onmessage = (e) => (typeof e.data === 'string' ? this.onControl(JSON.parse(e.data)) : this.onData(e.data));
     ws.onclose = () => this.end(this.lastError || '连接已关闭');
 
@@ -291,7 +291,7 @@ class Session {
         if (manual) toast('已把本机剪贴板发送到主机');
       }
     } catch (e) {
-      if (manual) toast('浏览器不允许读取剪贴板：' + e.message);
+      if (manual) toast('不能读取剪贴板：' + e.message);
       else this.clipAuto = false; // denied: stop asking every second
     }
   }
@@ -677,13 +677,16 @@ class JPEGPlayer {
 // ---------- audio ----------
 class AudioPlayer {
   constructor() {
-    if (!('AudioDecoder' in window)) throw new Error('no AudioDecoder');
+    // Without a decoder in the page our program decodes: 32-bit samples then.
+    this.pcm = !('AudioDecoder' in window);
     this.ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
     this.next = 0;
+    if (this.pcm) return;
     this.dec = new AudioDecoder({ output: (d) => this.play(d), error: (e) => console.warn('audio', e) });
     this.dec.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
   }
   push(data, pts) {
+    if (this.pcm) return this.playPCM(data);
     if (this.dec.state !== 'configured') return;
     this.dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: pts, data }));
   }
@@ -696,6 +699,15 @@ class AudioPlayer {
       buf.copyToChannel(tmp, c);
     }
     d.close();
+    this.queue(buf);
+  }
+  playPCM(data) {
+    const n = data.byteLength >> 3, v = new DataView(data.buffer, data.byteOffset);
+    const buf = this.ctx.createBuffer(2, n, 48000), l = buf.getChannelData(0), r = buf.getChannelData(1);
+    for (let i = 0; i < n; i++) { l[i] = v.getFloat32(i * 8, true); r[i] = v.getFloat32(i * 8 + 4, true); }
+    this.queue(buf);
+  }
+  queue(buf) {
     const now = this.ctx.currentTime;
     // Small jitter buffer; resync if we drift too far behind or ahead.
     if (this.next < now + 0.01 || this.next > now + 0.25) this.next = now + 0.04;
@@ -705,7 +717,7 @@ class AudioPlayer {
     src.start(this.next);
     this.next += buf.duration;
   }
-  close() { try { this.dec.close(); } catch {} this.ctx.close(); }
+  close() { try { this.dec?.close(); } catch {} this.ctx.close(); }
 }
 
 // ---------- toast ----------
@@ -717,6 +729,9 @@ function toast(msg, ms = 2500) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.hidden = true), ms);
 }
+
+// The program's own window reports finished downloads this way.
+addEventListener('remote-toast', (e) => toast(e.detail, 5000));
 
 // ---------- shortcut menu ----------
 // evdev codes

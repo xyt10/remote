@@ -9,6 +9,7 @@ require (
 	github.com/klauspost/reedsolomon v1.12.4
 	github.com/moutend/go-wca v0.3.0
 	github.com/quic-go/quic-go v0.55.0
+	github.com/wailsapp/go-webview2 v1.0.23
 	golang.org/x/net v0.43.0
 	golang.org/x/sys v0.35.0
 )
@@ -16,6 +17,7 @@ require (
 require (
 	github.com/gen2brain/shm v0.1.0 // indirect
 	github.com/godbus/dbus/v5 v5.1.0 // indirect
+	github.com/jchv/go-winloader v0.0.0-20210711035445-715c2860da7e // indirect
 	github.com/jezek/xgb v1.1.1 // indirect
 	github.com/klauspost/cpuid/v2 v2.2.8 // indirect
 	github.com/lxn/win v0.0.0-20210218163916-a377121e959e // indirect

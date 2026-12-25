@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -87,10 +88,17 @@ func (u *pageUse) waitIdle(ctx context.Context, d time.Duration) {
 
 func runStart(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("start", flag.ExitOnError)
-	open := fs.Bool("open", true, "自动打开浏览器")
-	idle := fs.Duration("idle", 0, "没有打开的网页多久以后自动退出（0：不退出）")
+	open := fs.Bool("open", true, "自动打开窗口")
+	browser := fs.Bool("browser", false, "在浏览器里打开，不用程序自己的窗口")
+	idle := fs.Duration("idle", 0, "没有打开的页面多久以后自动退出（0：不退出）")
 	addr := fs.String("ui", "127.0.0.1:0", "本地网页地址")
+	logFile := fs.Bool("log", false, "把日志写到文件（没有终端时用）")
 	fs.Parse(args)
+	if *logFile {
+		dir := defaultStateDir("start")
+		os.MkdirAll(dir, 0o700)
+		logTo(filepath.Join(dir, "remote.log"))
+	}
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		return err
@@ -109,10 +117,16 @@ func runStart(ctx context.Context, args []string) error {
 		}()
 	}
 	url := "http://" + ln.Addr().String() + "/#" + s.token
-	fmt.Println("在浏览器里继续设置：", url)
-	fmt.Println("用完可以关掉这个窗口；从这里打开的客户端也会一起关闭，已安装的主机不受影响。")
 	if *open {
-		openBrowser(url)
+		go func() {
+			// Whoever closes the window is done; the client it opened ends
+			// with it, an installed host does not.
+			if openPage(ctx, url, *browser) {
+				stop()
+			}
+		}()
+	} else {
+		fmt.Println("设置页：", url)
 	}
 	err = srv.Serve(ln)
 	if ctx.Err() != nil {
