@@ -17,6 +17,9 @@ type InjectorOptions struct {
 	SignIn bool
 }
 
+// SystemInjector types and moves the mouse on this computer.
+func SystemInjector(opts InjectorOptions) Injector { return newInjector(opts) }
+
 // Injector turns input events from the client into OS input.
 type Injector interface {
 	Inject(e *stream.InputEvent)

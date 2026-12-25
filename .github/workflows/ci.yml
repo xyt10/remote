@@ -34,7 +34,7 @@ jobs:
       # ffmpeg lets the end-to-end tests cover H.264 and audio too.
       - name: Install ffmpeg (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth libgl1 libglx-mesa0 libegl1 libasound2t64 libxcursor1 libxi6 libxinerama1 libxrandr2 fonts-wqy-zenhei
       - name: Install ffmpeg (macOS)
         if: runner.os == 'macOS'
         # The ffmpeg that release builds carry.
@@ -135,6 +135,22 @@ jobs:
           REMOTE_DESKTOP_TEST: "1"
           REMOTE_DESKTOP_OUT: ${{ github.workspace }}/desktop-out
         run: go test -count=1 -v -timeout 10m -run TestDesktop ./internal/host
+      # The program's window: every page, a real stream between two nodes, and
+      # on the real desktops the real mouse and keyboard.
+      - name: The window (Linux)
+        if: runner.os == 'Linux'
+        env:
+          CGO_ENABLED: "0"
+          REMOTE_TEST_WINDOW: ${{ github.workspace }}/desktop-out
+        run: |
+          go vet -tags desktop ./internal/app ./cmd/remote
+          xvfb-run -a -s "-screen 0 1280x800x24" go test -tags desktop -count=1 -v -timeout 5m ./internal/app
+      - name: The window (Windows, macOS)
+        if: always() && runner.os != 'Linux'
+        env:
+          REMOTE_DESKTOP_TEST: "1"
+          REMOTE_TEST_WINDOW: ${{ github.workspace }}/desktop-out
+        run: go test ${{ matrix.os == 'windows-latest' && '-race' || '' }} -count=1 -v -timeout 8m ./internal/app
       # A program started from Explorer has a console of its own, and so has
       # this one: it has to give way to the window, and closing that ends all.
       - name: Double click (Windows)
@@ -155,7 +171,10 @@ jobs:
           [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
           $i.Save("$pwd\desktop-out\click.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
           if (-not $w) { Get-Content $env:APPDATA\remote\start\remote.log; throw 'no window' }
-          if ((Get-Process remote).Count -ne 2) { throw 'expected the program and its window' }
+          if (@(Get-Process remote).Count -ne 1) { throw 'expected nothing but the window' }
+          $w.Refresh(); "processor time after the start: $($w.CPU)"
+          Start-Sleep 10
+          $w.Refresh(); "ten idle seconds later: $($w.CPU)"
           $w.CloseMainWindow()
           Start-Sleep 5
           if (Get-Process remote -ErrorAction SilentlyContinue) { throw 'still running' }
@@ -225,25 +244,19 @@ jobs:
         run: |
           scripts/mac-app.sh dist/remote-darwin-arm64 Remote-mac-apple-silicon.zip
           scripts/mac-app.sh dist/remote-darwin-amd64 Remote-mac-intel.zip
-      - name: Start it
-        run: |
-          mkdir try && ditto -x -k Remote-mac-apple-silicon.zip try
-          open -n try/Remote.app --args start -open=false -ui 127.0.0.1:47991 -idle 5s
-          for _ in $(seq 40); do curl -fs http://127.0.0.1:47991/ -o page.html && break; sleep 0.5; done
-          grep -q '<title>Remote</title>' page.html
-          sleep 12
-          if curl -fs http://127.0.0.1:47991/ -o /dev/null; then echo "still running"; exit 1; fi
       # As with a double click: a window, and the end when it is closed.
       - name: Open its window
         run: |
-          open -n --stdout out.txt --stderr err.txt try/Remote.app --args start -ui 127.0.0.1:47992
-          for _ in $(seq 80); do grep -q '窗口已打开' out.txt && break; sleep 0.5; done
-          sleep 2; screencapture -x window.jpg || true
+          mkdir try && ditto -x -k Remote-mac-apple-silicon.zip try
+          open -n --stdout out.txt --stderr err.txt try/Remote.app
+          sleep 15; screencapture -x window.jpg || true
           cat out.txt err.txt
-          grep -q '窗口已打开' out.txt
-          pkill -f 'Remote.app/Contents/MacOS/remote window'
-          sleep 3
-          if curl -fs http://127.0.0.1:47992/ -o /dev/null; then echo "still running"; exit 1; fi
+          pid=$(pgrep -f 'Remote.app/Contents/MacOS/remote')
+          lsappinfo info -only name,ApplicationType,pid "$(lsappinfo front)" || true
+          ps -o pid,time,command -p "$pid"
+          osascript -e 'tell application id "io.github.xyt10.remote" to quit'
+          sleep 5
+          if pgrep -f 'Remote.app/Contents/MacOS/remote'; then echo "still running"; exit 1; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

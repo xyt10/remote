@@ -2,284 +2,173 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/subtle"
-	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/xyt10/remote/internal/ui"
+	"github.com/xyt10/remote/internal/app"
+	"github.com/xyt10/remote/internal/bundle"
+	"github.com/xyt10/remote/internal/host"
+	"github.com/xyt10/remote/internal/mesh"
 )
 
-// The start page: what a double click on the program opens. It joins the
-// network, installs the host on this computer or opens the client, without
-// a command line.
+// The window: what a double click on the program opens. It joins the
+// network, sets up the host on this computer and shows other computers,
+// without a command line.
 
-//go:embed startweb/index.html
-var startPage []byte
-
-const (
-	hostAdmin = "127.0.0.1:47990"
-	clientUI  = "127.0.0.1:47989"
-)
-
-type starter struct {
-	ctx   context.Context
-	token string
-	use   pageUse
-
-	mu sync.Mutex // one action at a time
-}
-
-// pageUse knows whether any page is still open: open pages ask for news every
-// few seconds (every minute at worst, in the background), and a stream is
-// one long request.
-type pageUse struct {
-	mu     sync.Mutex
-	active int
-	last   time.Time
-}
-
-func (u *pageUse) watch(h http.Handler) http.Handler {
-	count := func(n int) {
-		u.mu.Lock()
-		defer u.mu.Unlock()
-		u.active += n
-		u.last = time.Now()
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		count(1)
-		defer count(-1)
-		h.ServeHTTP(w, r)
-	})
-}
-
-func (u *pageUse) waitIdle(ctx context.Context, d time.Duration) {
-	start := time.Now()
-	t := time.NewTicker(d / 20)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-		u.mu.Lock()
-		idle := u.active == 0 && time.Since(u.last) > d && time.Since(start) > d
-		u.mu.Unlock()
-		if idle {
-			return
-		}
-	}
-}
+const hostAdmin = "127.0.0.1:47990"
 
 func runStart(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("start", flag.ExitOnError)
-	open := fs.Bool("open", true, "自动打开窗口")
-	browser := fs.Bool("browser", false, "在浏览器里打开，不用程序自己的窗口")
-	idle := fs.Duration("idle", 0, "没有打开的页面多久以后自动退出（0：不退出）")
-	addr := fs.String("ui", "127.0.0.1:0", "本地网页地址")
 	logFile := fs.Bool("log", false, "把日志写到文件（没有终端时用）")
+	connect := fs.String("connect", "", "打开后直接连接这台主机")
 	fs.Parse(args)
 	if *logFile {
 		dir := defaultStateDir("start")
 		os.MkdirAll(dir, 0o700)
 		logTo(filepath.Join(dir, "remote.log"))
 	}
-	ln, err := net.Listen("tcp", *addr)
-	if err != nil {
-		return err
-	}
-	buf := make([]byte, 16)
-	rand.Read(buf)
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	s := &starter{ctx: ctx, token: hex.EncodeToString(buf)}
-	srv := &http.Server{Handler: s.use.watch(s.handler()), ReadHeaderTimeout: 10 * time.Second}
-	go func() { <-ctx.Done(); srv.Close() }()
-	if *idle > 0 {
-		go func() {
-			s.use.waitIdle(ctx, *idle)
-			stop()
-		}()
-	}
-	url := "http://" + ln.Addr().String() + "/#" + s.token
-	if *open {
-		go func() {
-			// Whoever closes the window is done; the client it opened ends
-			// with it, an installed host does not.
-			if openPage(ctx, url, *browser) {
-				stop()
-			}
-		}()
-	} else {
-		fmt.Println("设置页：", url)
-	}
-	err = srv.Serve(ln)
-	if ctx.Err() != nil {
-		return nil
+	hn, _ := os.Hostname()
+	err := showApp(ctx, &computer{nf: nodeFlags{name: hn, state: defaultStateDir("client")}}, *connect)
+	if err != nil && *logFile {
+		tell("Remote 打不开窗口：" + err.Error())
 	}
 	return err
 }
 
-func (s *starter) handler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
-		w.Write(startPage)
-	})
-	mux.Handle("GET /ui/", ui.Handler())
-	api := func(path string, f func(r *http.Request) (any, error)) {
-		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
-			// The token is in the page's URL fragment, so no other page and
-			// no other user of this computer can call these.
-			if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Remote-Token")), []byte(s.token)) != 1 {
-				http.Error(w, "forbidden", http.StatusForbidden)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			v, err := f(r)
-			if err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				v = map[string]string{"error": err.Error()}
-			}
-			json.NewEncoder(w).Encode(v)
-		})
+func showApp(ctx context.Context, c *computer, connect string) error {
+	if !app.Available {
+		return errors.New("这个版本没有窗口。请用名字带 desktop 的版本，或者用命令行：remote install host 让这台电脑能被控制，remote client -browser 在浏览器里控制别的电脑")
 	}
-	api("GET /api/state", func(r *http.Request) (any, error) { return s.state(r.Context()), nil })
-	api("POST /api/join", func(r *http.Request) (any, error) {
-		var c joinConfig
-		if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<16)).Decode(&c); err != nil {
-			return nil, err
-		}
-		c.Control, c.AuthKey = normalizeControl(c.Control, c.AuthKey)
-		if err := checkJoin(r.Context(), c); err != nil {
-			return nil, err
-		}
-		if err := c.save(); err != nil {
-			return nil, err
-		}
-		return s.state(r.Context()), nil
-	})
-	api("POST /api/host/install", func(r *http.Request) (any, error) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		var opts struct {
-			NoWake bool `json:"no_wake"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<16)).Decode(&opts); err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
-		}
-		c := loadJoinConfig()
-		args := []string{"host", "-control", c.Control, "-authkey", c.AuthKey}
-		if opts.NoWake {
-			args = append(args, "-no-wake")
-		}
-		if err := runInstall(args); err != nil {
-			return nil, err
-		}
-		for i := 0; i < 40 && !answers(r.Context(), hostAdmin); i++ {
-			time.Sleep(250 * time.Millisecond)
-		}
-		return s.state(r.Context()), nil
-	})
-	api("POST /api/host/uninstall", func(r *http.Request) (any, error) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if err := runUninstall([]string{"host"}); err != nil {
-			return nil, err
-		}
-		return s.state(r.Context()), nil
-	})
-	api("POST /api/client/open", func(r *http.Request) (any, error) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if !answers(r.Context(), clientUI) {
-			c := loadJoinConfig()
-			var o clientOpts
-			clientFlagSet(&o).Parse([]string{"-control", c.Control, "-authkey", c.AuthKey, "-ui", clientUI, "-open=false"})
-			failed := make(chan error, 1)
-			go func() { failed <- serveClient(s.ctx, &o, s.use.watch) }()
-			for i := 0; !answers(r.Context(), clientUI); i++ {
-				select {
-				case err := <-failed:
-					if err == nil {
-						err = errors.New("客户端没有启动")
-					}
-					return nil, err
-				case <-time.After(200 * time.Millisecond):
-				}
-				if i > 75 {
-					return nil, errors.New("客户端没有启动")
-				}
+	return app.Run(app.Options{Computer: c, Dir: c.nf.state, Host: connect, Version: version, Logf: log.Printf, Close: ctx.Done(), OpenURL: openBrowser,
+		FFmpeg: func() string {
+			if p, err := bundle.Path(bundle.FFmpeg); err == nil && p != "" {
+				return p
 			}
-		}
-		return map[string]string{"url": "http://" + clientUI + "/"}, nil
-	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host, _, err := net.SplitHostPort(r.Host)
-		if ip := net.ParseIP(host); err != nil || host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-			http.Error(w, "forbidden", http.StatusForbidden) // DNS rebinding
-			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		mux.ServeHTTP(w, r)
-	})
+			p, _ := exec.LookPath("ffmpeg")
+			return p
+		}})
 }
 
-type startState struct {
-	OS        string     `json:"os"`
-	Name      string     `json:"name"`
-	Joined    bool       `json:"joined"`
-	Control   string     `json:"control"`
-	Installed bool       `json:"installed"`
-	Running   bool       `json:"running"`
-	Admin     string     `json:"admin"`
-	Host      *hostState `json:"host,omitempty"`
+// computer is this computer, for the window.
+type computer struct {
+	nf    nodeFlags
+	fixed atomic.Bool // control and authKey in nf were given on the command line
 }
 
-// hostState is what the host's admin page reports.
-type hostState struct {
-	Status  string `json:"status"`
-	Pending []struct {
-		Name string `json:"name"`
-		PIN  string `json:"pin"`
-	} `json:"pending"`
-	Clients []struct {
-		Name string `json:"name"`
-	} `json:"clients"`
+func (c *computer) join() joinConfig {
+	if c.fixed.Load() {
+		return joinConfig{Control: c.nf.control, AuthKey: c.nf.authKey}
+	}
+	var j joinConfig
+	j.Control, j.AuthKey = joinDefaults()
+	return j
 }
 
-func (s *starter) state(ctx context.Context) startState {
-	c := loadJoinConfig()
+func (c *computer) State(ctx context.Context) app.State {
+	j := c.join()
 	name, _ := os.Hostname()
-	st := startState{OS: runtime.GOOS, Name: name, Joined: c.Control != "" && c.AuthKey != "", Control: c.Control,
-		Installed: autostartInstalled("host"), Admin: "http://" + hostAdmin + "/"}
+	st := app.State{Name: name, Joined: j.Control != "" && j.AuthKey != "", Control: j.Control, Installed: autostartInstalled("host")}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, st.Admin+"api/state", nil)
-	if resp, err := http.DefaultClient.Do(req); err == nil {
-		defer resp.Body.Close()
-		var h hostState
-		if resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&h) == nil {
-			st.Running, st.Host = true, &h
-		}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+hostAdmin+"/api/state", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return st
+	}
+	defer resp.Body.Close()
+	// What the host's local interface reports.
+	var h struct {
+		Status  string              `json:"status"`
+		Pending []host.PendingPIN   `json:"pending"`
+		Clients []host.PairedClient `json:"clients"`
+
+		Password bool `json:"password"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&h) != nil {
+		return st
+	}
+	st.Running, st.Status, st.Password = true, host.StatusText(h.Status), h.Password
+	for _, p := range h.Pending {
+		st.Pending = append(st.Pending, app.Pending{Name: p.Name, PIN: p.PIN})
+	}
+	for _, p := range h.Clients {
+		st.Clients = append(st.Clients, app.Paired{Name: p.Name, Key: p.Key.String(), Since: p.PairedAt})
 	}
 	return st
+}
+
+func (c *computer) Join(ctx context.Context, code string) error {
+	var j joinConfig
+	j.Control, j.AuthKey = normalizeControl(code, "")
+	if err := checkJoin(ctx, j); err != nil {
+		return err
+	}
+	c.fixed.Store(false)
+	return j.save()
+}
+
+func (c *computer) InstallHost(ctx context.Context, wake bool) error {
+	j := c.join()
+	args := []string{"host", "-control", j.Control, "-authkey", j.AuthKey}
+	if !wake {
+		args = append(args, "-no-wake")
+	}
+	if err := runInstall(args); err != nil {
+		return err
+	}
+	for i := 0; i < 40 && !answers(ctx, hostAdmin); i++ {
+		time.Sleep(250 * time.Millisecond)
+	}
+	return nil
+}
+
+func (c *computer) UninstallHost(context.Context) error { return runUninstall([]string{"host"}) }
+
+func (c *computer) Unpair(ctx context.Context, client string) error {
+	return tellHost(ctx, "/unpair", url.Values{"key": {client}})
+}
+
+func (c *computer) SetPassword(ctx context.Context, password string) error {
+	return tellHost(ctx, "/password", url.Values{"password": {password}})
+}
+
+// tellHost uses the local interface of the host on this computer.
+func tellHost(ctx context.Context, path string, v url.Values) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+hostAdmin+path, strings.NewReader(v.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		return nil
+	}
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
+	return errors.New(strings.TrimSpace(string(b)))
+}
+
+func (c *computer) Connect(ctx context.Context) (*mesh.Node, error) {
+	nf, j := c.nf, c.join()
+	nf.control, nf.authKey = j.Control, j.AuthKey
+	return nf.start(ctx, false)
 }
 
 // answers tells whether something of ours listens on a local address.

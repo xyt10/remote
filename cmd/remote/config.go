@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// joinConfig is how this computer joins the network. The start page saves
+// joinConfig is how this computer joins the network. The window saves
 // it, and it stands in for -control and -authkey when they are not given.
 type joinConfig struct {
 	Control string `json:"control"`
@@ -35,7 +35,7 @@ func (c joinConfig) save() error {
 }
 
 // joinDefaults returns the address and key to use when a command is started
-// without them: the environment first, then what the start page saved.
+// without them: the environment first, then what the window saved.
 func joinDefaults() (control, authKey string) {
 	c := loadJoinConfig()
 	if v := os.Getenv("REMOTE_CONTROL"); v != "" {

@@ -68,6 +68,24 @@ func TestInputParse(t *testing.T) {
 	}
 }
 
+func TestInputRoundTrip(t *testing.T) {
+	for _, e := range []InputEvent{
+		{Type: InputKey, Code: 125, Down: true},
+		{Type: InputMouseRel, X: -7, Y: 12},
+		{Type: InputMouseAbs, X: 65535, Y: 3},
+		{Type: InputMouseBtn, Button: 2, Down: true},
+		{Type: InputScroll, X: 0, Y: -120},
+		{Type: InputGamepad, Pad: 1, Buttons: PadGuide | PadA, LX: -32768, LY: 5, RX: 6, RY: 32767, LT: 9, RT: 255},
+		{Type: InputGamepadOff, Pad: 3},
+		{Type: InputText, Text: "你好"},
+	} {
+		got, err := ReadInput(bytes.NewReader(AppendInput(nil, &e)))
+		if err != nil || *got != e {
+			t.Errorf("%+v became %+v, %v", e, got, err)
+		}
+	}
+}
+
 // Frames with more than 256 shards use the 16-bit Leopard codec, which has
 // its own shard size rules.
 func TestLargeFrames(t *testing.T) {

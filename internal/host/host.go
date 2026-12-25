@@ -46,7 +46,9 @@ type Config struct {
 	// ShowPIN shows pairing PINs on this computer's screen, too.
 	ShowPIN bool
 	SignIn  bool // see InjectorOptions
-	Logf    func(string, ...any)
+	// System overrides locking, sleep, restart, shutdown and privacy (tests).
+	System func(action string) error
+	Logf   func(string, ...any)
 }
 
 // Host serves streams.
@@ -68,6 +70,9 @@ type Host struct {
 	status     atomic.Value // string
 	frameID    atomic.Uint32
 	pinShown   atomic.Bool // a PIN window is open
+
+	privMu  sync.Mutex
+	private func() // ends privacy, nil if it is off
 }
 
 // New creates a host on a running mesh node.
@@ -80,7 +85,7 @@ func New(node *mesh.Node, cfg Config) (*Host, error) {
 		cfg.FECPercent = 20
 	}
 	if cfg.MaxFPS <= 0 {
-		cfg.MaxFPS = 120
+		cfg.MaxFPS = 144
 	}
 	if cfg.MaxKbps <= 0 {
 		cfg.MaxKbps = 150_000
@@ -156,6 +161,10 @@ func (h *Host) PendingPINs() []PendingPIN { return h.pairing.Pending() }
 // Pairing returns the pairing store.
 func (h *Host) Pairing() *Pairing { return h.pairing }
 
+// SetPassword sets the password that pairs a client without anybody here to
+// read a PIN, or removes it ("").
+func (h *Host) SetPassword(p string) error { return h.pairing.SetPassword(p, h.node.Key()) }
+
 // Unpair revokes a client and drops its connections, which ends a stream it
 // is watching right now.
 func (h *Host) Unpair(k key.Public) error {
@@ -188,6 +197,7 @@ func (h *Host) Serve(ctx context.Context) error {
 	}
 	defer ln.Close()
 	defer h.input.Close()
+	defer h.setPrivacy(false)
 	go func() { <-ctx.Done(); ln.Close() }()
 	switch h.cfg.Awake {
 	case AwakeAlways:
@@ -261,6 +271,15 @@ func (h *Host) features() []string {
 	}
 	if !h.cfg.NoInput && canSecureAttention() {
 		f = append(f, stream.FeatureSAS)
+	}
+	if canPower && !h.cfg.NoInput {
+		f = append(f, stream.FeaturePower)
+	}
+	if canPrivacy() && !h.cfg.NoInput {
+		f = append(f, stream.FeaturePrivacy)
+	}
+	if h.pairing.HasPassword() {
+		f = append(f, stream.FeaturePassword)
 	}
 	return f
 }
@@ -350,16 +369,24 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 	go h.serveInput(ctx, c, peer)
 
 	var sess *session
-	var pairErr error // why the last PIN request was refused
+	var pairErr error             // why the last PIN request was refused
+	watching := false             // since the first stream until the client stops
+	lockEnd, left := false, false // left: on purpose
 	defer func() {
 		if sess != nil {
 			h.stopSession(sess)
+		}
+		if watching {
+			h.watcherGone(lockEnd, left)
 		}
 	}()
 	for {
 		m, err := stream.ReadMsg(s)
 		if err != nil {
 			h.cfg.Logf("host: %s disconnected (%v)", name, err)
+			// Hanging up can overtake the message that says so.
+			var bye *quic.ApplicationError
+			left = errors.As(err, &bye) && bye.Remote && bye.ErrorCode == 0
 			return
 		}
 		switch m.Type {
@@ -370,15 +397,18 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 		case stream.MsgPairPin:
 			// The client reads one reply per PIN, so a refused PIN request
 			// is reported here.
-			err := pairErr
-			if err == nil {
+			err, refused := pairErr, pairErr
+			if m.Password {
+				refused = nil
+				err = h.pairing.FinishPassword(peer, name, h.node.Key(), m.Proof)
+			} else if err == nil {
 				err = h.pairing.Finish(peer, h.node.Key(), m.Proof)
 			}
 			res := &stream.Msg{Type: stream.MsgPairResult, OK: err == nil}
 			if err != nil {
 				res.Error = err.Error()
-				if pairErr == nil {
-					h.cfg.Logf("host: wrong PIN from %s", name)
+				if refused == nil {
+					h.cfg.Logf("host: %s from %s", err, name)
 				}
 			} else {
 				h.cfg.Logf("host: paired with %s", name)
@@ -392,15 +422,21 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 			if sess != nil {
 				h.stopSession(sess)
 			}
+			lockEnd, left = m.LockEnd, false
 			sess, err = h.startSession(c, ctrl, name, m)
 			if err != nil {
 				ctrl.send(&stream.Msg{Type: stream.MsgError, Error: err.Error()})
 				continue
 			}
+			watching = true
 		case stream.MsgStop:
 			if sess != nil {
 				h.stopSession(sess)
 				sess = nil
+			}
+			if watching {
+				watching = false
+				h.watcherGone(lockEnd, true)
 			}
 		case stream.MsgIDR:
 			if sess != nil {
@@ -415,7 +451,10 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 			}
 		case stream.MsgAction:
 			if sess != nil && h.pairing.IsPaired(peer) {
-				h.action(name, m.Action)
+				if err := h.action(name, m.Action); err != nil {
+					h.cfg.Logf("host: %s: %v", m.Action, err)
+					ctrl.send(&stream.Msg{Type: stream.MsgNotice, Action: stream.NoticeFailed, Text: err.Error()})
+				}
 			}
 		}
 	}
@@ -536,7 +575,7 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 	h.mu.Unlock()
 	if old != nil {
 		// One stream at a time: a new viewer takes over the screen.
-		old.ctrl.send(&stream.Msg{Type: stream.MsgError, Error: "another client started streaming"})
+		old.ctrl.send(&stream.Msg{Type: stream.MsgError, Error: stream.ErrTakenOver})
 		h.stopSession(old)
 	}
 
@@ -590,7 +629,13 @@ func (h *Host) sendVideo(ctx context.Context, s *session) {
 			}
 			return
 		}
+		skipping := gate.skipping
 		if send, wantKey := gate.pass(f, time.Now()); !send {
+			if !skipping {
+				// The network is too slow. The client notices by the gap,
+				// counts it as a loss and asks for fewer bits.
+				h.frameID.Add(1)
+			}
 			if wantKey {
 				s.video.RequestKeyframe()
 			}
@@ -641,20 +686,75 @@ func (h *Host) sendAudio(ctx context.Context, s *session) {
 	}
 }
 
-func (h *Host) action(from, a string) {
+// watcherGone ends what was meant for the time that somebody is watching. A
+// client that went by accident gets a while to come back.
+func (h *Host) watcherGone(lock, left bool) {
+	free := func() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.active == nil }
+	end := func() {
+		if !free() {
+			return
+		}
+		if lock {
+			if err := h.action("the end", stream.ActionLock); err != nil {
+				h.cfg.Logf("host: lock screen: %v", err)
+			}
+		}
+		h.action("the end", stream.ActionPrivacyOff)
+	}
+	if left {
+		end()
+		return
+	}
+	time.AfterFunc(lostStay, end)
+}
+
+const lostStay = 30 * time.Second
+
+// setPrivacy hides what is going on from whoever sits at this computer.
+func (h *Host) setPrivacy(on bool) error {
+	h.privMu.Lock()
+	defer h.privMu.Unlock()
+	if on == (h.private != nil) {
+		return nil
+	}
+	if !on {
+		h.private()
+		h.private = nil
+		return nil
+	}
+	end, err := startPrivacy(h.cfg.Logf)
+	if err == nil {
+		h.private = end
+	}
+	return err
+}
+
+func (h *Host) action(from, a string) error {
+	if h.cfg.System != nil {
+		return h.cfg.System(a)
+	}
 	switch a {
 	case stream.ActionLock:
 		h.cfg.Logf("host: %s locked the screen", from)
-		if err := lockScreen(); err != nil {
-			h.cfg.Logf("host: lock screen: %v", err)
-		}
+		return lockScreen()
 	case stream.ActionSAS:
 		if h.cfg.NoInput {
-			return
+			return nil
 		}
 		h.cfg.Logf("host: %s pressed Ctrl+Alt+Del", from)
-		if err := secureAttention(); err != nil {
-			h.cfg.Logf("host: %v", err)
+		return secureAttention()
+	case stream.ActionSleep, stream.ActionRestart, stream.ActionShutdown:
+		if h.cfg.NoInput || !canPower {
+			return errors.New("not allowed")
 		}
+		h.cfg.Logf("host: %s asked for %s", from, a)
+		return power(a)
+	case stream.ActionPrivacyOn, stream.ActionPrivacyOff:
+		if h.cfg.NoInput {
+			return errors.New("not allowed")
+		}
+		h.cfg.Logf("host: %s: %s", from, a)
+		return h.setPrivacy(a == stream.ActionPrivacyOn)
 	}
+	return nil
 }

@@ -172,7 +172,9 @@ func hasFilter(ffmpeg, name string) bool {
 func encoderArgs(enc string, p stream.VideoParams, gop int) (pre, post []string) {
 	kbps := strconv.Itoa(p.BitrateKbps) + "k"
 	buf := strconv.Itoa(max(p.BitrateKbps*2/max(p.FPS, 1), 50)) + "k" // ~2 frames of buffer
-	scale := scaleFilter(p)
+	// Without the tags players have to guess, and they guess BT.709 where
+	// ffmpeg converts to BT.601.
+	scale := scaleFilter(p) + "scale=out_color_matrix=bt709:out_range=tv,"
 	vf := scale + "format=yuv420p"
 	switch enc {
 	case "h264_nvenc":
@@ -193,7 +195,8 @@ func encoderArgs(enc string, p stream.VideoParams, gop int) (pre, post []string)
 		post = []string{"-preset", "ultrafast", "-tune", "zerolatency", "-x264-params", "nal-hrd=cbr:force-cfr=1"}
 	}
 	post = append([]string{"-vf", vf, "-c:v", enc}, post...)
-	post = append(post, "-b:v", kbps, "-maxrate", kbps, "-bufsize", buf, "-g", strconv.Itoa(gop), "-bf", "0")
+	post = append(post, "-b:v", kbps, "-maxrate", kbps, "-bufsize", buf, "-g", strconv.Itoa(gop), "-bf", "0",
+		"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv")
 	return pre, post
 }
 
@@ -363,7 +366,9 @@ func (v *ffmpegVideo) args() []string {
 		args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-fflags", "nobuffer"}
 		args = append(args, in...)
 		args = append(args, rate...)
-		return append(args, "-vf", scaleFilter(v.params)+"format=yuvj420p", "-c:v", "mjpeg", "-q:v", strconv.Itoa(q),
+		// Threads that take a picture each would keep it until the next ones
+		// come.
+		return append(args, "-vf", scaleFilter(v.params)+"format=yuvj420p", "-c:v", "mjpeg", "-thread_type", "slice", "-q:v", strconv.Itoa(q),
 			"-an", "-f", "mjpeg", "-flush_packets", "1", "pipe:1")
 	}
 	gop := int(v.cfg.GOP.Seconds() * float64(v.params.FPS))

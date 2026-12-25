@@ -27,6 +27,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/xyt10/remote/internal/app"
 	"github.com/xyt10/remote/internal/client"
 	"github.com/xyt10/remote/internal/coord"
 	"github.com/xyt10/remote/internal/host"
@@ -38,8 +39,8 @@ var version = "dev"
 
 const usage = `remote %s — 自托管远程桌面（组网 + 串流 + 客户端）
 
-用法（双击程序，或者用 remote start，可以在窗口里完成设置）:
-  remote start            打开设置窗口：加入网络、安装主机、打开客户端
+用法（双击程序，或者用 remote start，在窗口里就能完成全部操作）:
+  remote start            打开窗口：加入网络、安装主机、连接别的电脑
   remote coord  [flags]   运行协调服务器（放在一台有公网 IP 的机器上，类似 Tailscale 控制面 + DERP 中继）
   remote host   [flags]   在被控电脑上运行：抓屏、编码、串流、注入键鼠（类似 Sunshine）
   remote client [flags]   在你手边的电脑上运行：打开窗口，看画面、操作（类似 Moonlight）
@@ -108,8 +109,6 @@ func main() {
 		err = runSetup(os.Args[2:])
 	case "licenses":
 		err = runLicenses()
-	case "window": // our own window, see window.go
-		err = runWindow(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Println(version)
 		fmt.Print(bundledSummary())
@@ -261,9 +260,9 @@ type clientOpts struct {
 func clientFlagSet(o *clientOpts) *flag.FlagSet {
 	fs := flag.NewFlagSet("client", flag.ExitOnError)
 	o.nf.register(fs, "client", 0)
-	fs.StringVar(&o.ui, "ui", "127.0.0.1:47989", "本地网页地址")
-	fs.BoolVar(&o.open, "open", true, "自动打开窗口")
-	fs.BoolVar(&o.browser, "browser", false, "在浏览器里打开，不用程序自己的窗口")
+	fs.BoolVar(&o.browser, "browser", false, "不用程序自己的窗口，改在浏览器里用")
+	fs.StringVar(&o.ui, "ui", "127.0.0.1:47989", "-browser 时的本地网页地址")
+	fs.BoolVar(&o.open, "open", true, "-browser 时自动打开浏览器")
 	fs.StringVar(&o.connect, "connect", "", "打开后直接连接这台主机")
 	return fs
 }
@@ -335,16 +334,18 @@ func serveHost(ctx context.Context, o *hostOpts) error {
 func runClient(ctx context.Context, args []string) error {
 	var o clientOpts
 	clientFlagSet(&o).Parse(args)
-	return serveClient(ctx, &o, nil)
+	if app.Available && !o.browser && o.open && os.Args[1] != "autostart" {
+		o.nf.control, o.nf.authKey = normalizeControl(o.nf.control, o.nf.authKey)
+		c := &computer{nf: o.nf}
+		c.fixed.Store(o.nf.control != "" && o.nf.authKey != "")
+		return showApp(ctx, c, o.connect)
+	}
+	return serveClient(ctx, &o)
 }
 
-// serveClient runs the client; wrap, if set, gets to see its web requests.
-func serveClient(ctx context.Context, o *clientOpts, wrap func(http.Handler) http.Handler) error {
-	nf := &o.nf
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-
-	node, err := nf.start(ctx, false)
+// serveClient runs the client as a page for a browser on this computer.
+func serveClient(ctx context.Context, o *clientOpts) error {
+	node, err := o.nf.start(ctx, false)
 	if err != nil {
 		return err
 	}
@@ -353,12 +354,7 @@ func serveClient(ctx context.Context, o *clientOpts, wrap func(http.Handler) htt
 	if err != nil {
 		return err
 	}
-	c := client.New(node, log.Printf)
-	h := c.Handler()
-	if wrap != nil {
-		h = wrap(h)
-	}
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: client.New(node, log.Printf).Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() { <-ctx.Done(); srv.Close() }()
 	url := "http://" + ln.Addr().String() + "/"
 	if o.connect != "" {
@@ -368,10 +364,7 @@ func serveClient(ctx context.Context, o *clientOpts, wrap func(http.Handler) htt
 	if o.open {
 		go func() {
 			node.WaitNetMap(ctx)
-			// Whoever closes the window is done.
-			if openPage(ctx, url, o.browser) && os.Args[1] != "autostart" {
-				stop()
-			}
+			openBrowser(url)
 		}()
 	}
 	err = srv.Serve(ln)

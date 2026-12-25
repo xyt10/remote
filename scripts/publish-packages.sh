@@ -22,6 +22,8 @@ add Remote-mac-apple-silicon.zip mac-apple-silicon zip
 add Remote-mac-intel.zip mac-intel zip
 add remote-linux-amd64 linux-amd64 bin
 add remote-linux-arm64 linux-arm64 bin
+add remote-linux-amd64-desktop linux-amd64-desktop bin
+add remote-linux-arm64-desktop linux-arm64-desktop bin
 add THIRD_PARTY_NOTICES.zip third-party-notices zip
 
 settings=$(mktemp)

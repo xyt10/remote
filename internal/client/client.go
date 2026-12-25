@@ -1,7 +1,7 @@
-// Package client is the viewer, the role Moonlight plays. It joins the mesh,
-// connects to a host, reassembles the FEC protected video, and hands frames
-// to a local web page that decodes them with WebCodecs (hardware decoding in
-// the browser) and sends keyboard, mouse and gamepad input back.
+// Package client is the viewer, the role Moonlight plays. It connects to a
+// host, reassembles the FEC protected video and hands the frames over
+// (Session). The app (internal/app) uses it directly; a local web page is the
+// other way to see a host, for computers that cannot show the app.
 package client
 
 import (
@@ -11,14 +11,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"math"
 	"net"
 	"net/http"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/quic-go/quic-go"
 	"golang.org/x/net/websocket"
 
 	"github.com/xyt10/remote/internal/coord"
@@ -211,6 +210,7 @@ type browserMsg struct {
 	Action  string              `json:"action"`
 }
 
+// handleSession connects a page to a Session.
 func (c *Client) handleSession(ws *websocket.Conn) {
 	ws.PayloadType = websocket.BinaryFrame
 	ctx, cancel := context.WithCancel(ws.Request().Context())
@@ -220,9 +220,6 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 		cancel()
 		<-out.done // let the last messages out before the socket closes
 	}()
-	fail := func(err error) {
-		out.json(map[string]any{"type": "error", "error": err.Error()})
-	}
 
 	// First message: which host and what settings.
 	var first []byte
@@ -231,240 +228,36 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 	}
 	var req browserMsg
 	if err := json.Unmarshal(first, &req); err != nil || req.Type != "connect" || req.Video == nil {
-		fail(errors.New("expected a connect message"))
+		out.json(map[string]any{"type": "error", "error": "expected a connect message"})
 		return
 	}
-	peer, ok := c.node.FindPeer(req.Host)
-	if !ok {
-		fail(errors.New("unknown host " + req.Host))
-		return
-	}
-	out.json(map[string]any{"type": "status", "status": "connecting"})
-	dctx, dcancel := context.WithTimeout(ctx, 15*time.Second)
-	qc, err := c.node.Dial(dctx, peer.Key, stream.ALPN)
-	dcancel()
-	if err != nil {
-		fail(errors.New("cannot reach host: " + err.Error()))
-		return
-	}
-	defer qc.CloseWithError(0, "bye")
-	ctrl, err := qc.OpenStreamSync(ctx)
-	if err != nil {
-		fail(err)
-		return
-	}
-	var ctrlMu sync.Mutex
-	send := func(m *stream.Msg) error {
-		ctrlMu.Lock()
-		defer ctrlMu.Unlock()
-		return stream.WriteMsg(ctrl, m)
-	}
-	if err := send(&stream.Msg{Type: stream.MsgHello, Name: c.node.Self().Name, Version: stream.Version}); err != nil {
-		fail(err)
-		return
-	}
-	hello, err := stream.ReadMsg(ctrl)
-	if err != nil || hello.Type != stream.MsgHello {
-		fail(errors.New("bad hello from host"))
-		return
-	}
-	out.json(map[string]any{"type": "hello", "host": hello.Name, "paired": hello.Paired, "codecs": hello.Codecs, "screen": hello.Screen,
-		"displays": hello.Displays, "features": hello.Features, "display": req.Display})
-
-	// Pairing.
-	if !hello.Paired {
-		send(&stream.Msg{Type: stream.MsgPairStart})
-		out.json(map[string]any{"type": "pair_required"})
-		for {
-			var b []byte
-			if err := websocket.Message.Receive(ws, &b); err != nil {
-				return
-			}
-			var m browserMsg
-			if json.Unmarshal(b, &m) != nil {
-				continue
-			}
-			switch m.Type {
-			case "pin":
-				send(&stream.Msg{Type: stream.MsgPairPin, Proof: stream.PairProof(strings.TrimSpace(m.PIN), c.node.Key(), peer.Key)})
-			case "repin":
-				send(&stream.Msg{Type: stream.MsgPairStart})
-				continue
-			default:
-				continue
-			}
-			res, err := stream.ReadMsg(ctrl)
-			if err != nil {
-				fail(err)
-				return
-			}
-			if res.Type == stream.MsgPairResult && res.OK {
-				out.json(map[string]any{"type": "paired"})
-				break
-			}
-			out.json(map[string]any{"type": "pair_failed", "error": res.Error})
-		}
-	}
-
-	// Start streaming.
-	if err := send(&stream.Msg{Type: stream.MsgStart, Video: req.Video, Audio: req.Audio, Display: req.Display}); err != nil {
-		fail(err)
-		return
-	}
-	input, err := qc.OpenUniStreamSync(ctx)
-	if err != nil {
-		fail(err)
-		return
-	}
-
-	st := &sessionStats{}
-	var needKey sync.Mutex
-	waitingKey := true
-	// The first frame is a keyframe; only ask again if it is overdue.
-	lastIDR := time.Now().Add(2 * time.Second)
-	requestKey := func() {
-		needKey.Lock()
-		waitingKey = true
-		now := time.Now()
-		doSend := now.Sub(lastIDR) > 300*time.Millisecond
-		if doSend {
-			lastIDR = now
-		}
-		needKey.Unlock()
-		if doSend {
-			send(&stream.Msg{Type: stream.MsgIDR})
-		}
-	}
-
-	// Control messages from the host.
-	go func() {
-		defer cancel()
-		for {
-			m, err := stream.ReadMsg(ctrl)
-			if err != nil {
-				// Closing it here is the usual end, not a loss.
-				var closed *quic.ApplicationError
-				if ctx.Err() == nil && !(errors.As(err, &closed) && !closed.Remote) {
-					c.logf("client: connection to %s lost: %v", hello.Name, err)
-				}
-				out.json(map[string]any{"type": "error", "error": "connection to host lost"})
-				return
-			}
-			switch m.Type {
-			case stream.MsgStarted:
-				out.json(map[string]any{"type": "started", "video": m.Video, "audio": m.Audio})
-			case stream.MsgPong:
-				st.setRTT(time.Since(time.Unix(0, m.T)))
-			case stream.MsgClipboard:
-				out.json(map[string]any{"type": "clipboard", "text": m.Text})
-			case stream.MsgNotice:
-				out.json(map[string]any{"type": "notice", "notice": m.Action})
-			case stream.MsgError:
-				out.json(map[string]any{"type": "error", "error": m.Error})
-				if m.Error == "another client started streaming" {
-					return
-				}
-			}
-		}
-	}()
-
-	var opus *opusDecoder
-	if req.Audio && req.PCM {
-		if opus, err = newOpusDecoder(); err != nil {
-			c.logf("client: no sound: %v", err)
-		}
-	}
-
-	// Datagrams: video and audio.
-	ra := &stream.Reassembler{}
-	deliver := func(res stream.Result) {
-		if res.Lost > 0 {
-			st.addLost(res.Lost)
-			requestKey()
-		}
-		for _, f := range res.Frames {
-			key := f.Flags&stream.FlagKeyframe != 0
-			needKey.Lock()
-			if waitingKey && !key {
-				needKey.Unlock()
-				st.addSkipped(1)
-				continue
-			}
-			if key {
-				waitingKey = false
-			}
-			needKey.Unlock()
-			msg := make([]byte, 14+len(f.Data))
+	h := Handler{
+		Event: func(e Event) { out.json(e.page(req.Display)) },
+		Frame: func(f Frame) bool {
+			msg := make([]byte, 14, 14+len(f.Data))
 			msg[0] = stream.KindVideo
-			msg[1] = f.Flags
+			if f.Key {
+				msg[1] = stream.FlagKeyframe
+			}
 			binary.BigEndian.PutUint32(msg[2:], f.ID)
 			binary.BigEndian.PutUint64(msg[6:], uint64(f.PTS))
-			copy(msg[14:], f.Data)
-			if !out.binary(msg) {
-				requestKey()
-				continue
+			return out.binary(append(msg, f.Data...))
+		},
+		Audio: func(f *stream.Frame) { out.binary(stream.EncodeAudio(f)) },
+	}
+	if req.PCM {
+		h.Audio = nil
+		h.PCM = func(pts int64, pcm []float32) {
+			b := make([]byte, 0, 4*len(pcm))
+			for _, v := range pcm {
+				b = binary.LittleEndian.AppendUint32(b, math.Float32bits(v))
 			}
-			st.addFrame(len(f.Data))
+			out.binary(stream.EncodeAudio(&stream.Frame{PTS: pts, Data: b}))
 		}
 	}
-	go func() {
-		if opus != nil {
-			defer opus.close()
-		}
-		// No cancel here: when the connection dies, the control reader
-		// reports it to the page and ends the session.
-		for {
-			pkt, err := qc.ReceiveDatagram(ctx)
-			if err != nil {
-				return
-			}
-			switch {
-			case len(pkt) > 0 && pkt[0] == stream.KindVideo:
-				deliver(ra.Add(pkt, time.Now()))
-			case len(pkt) > 0 && pkt[0] == stream.KindAudio:
-				if req.PCM {
-					if opus == nil {
-						continue
-					}
-					pcm, err := opus.decode(pkt[min(14, len(pkt)):])
-					if err != nil || len(pcm) == 0 {
-						continue
-					}
-					pkt = append(pkt[:14:14], pcm...)
-				}
-				out.binary(pkt)
-			}
-		}
-	}()
-
-	// Timers: FEC timeouts, pings and stats.
-	go func() {
-		tick := time.NewTicker(20 * time.Millisecond)
-		defer tick.Stop()
-		n := 0
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case now := <-tick.C:
-				deliver(ra.Tick(now))
-				// Keep asking while we wait: the request or the keyframe
-				// itself may have been lost.
-				needKey.Lock()
-				again := waitingKey && now.Sub(lastIDR) > time.Second
-				needKey.Unlock()
-				if again {
-					requestKey()
-				}
-				n++
-				if n%50 == 0 {
-					send(&stream.Msg{Type: stream.MsgPing, T: time.Now().UnixNano()})
-					rs := ra.Stats()
-					out.json(st.snapshot(rs, c.node.Path(peer.Key)))
-				}
-			}
-		}
-	}()
+	s := c.Open(ctx, Options{Host: req.Host, Video: *req.Video, Audio: req.Audio, Display: req.Display}, h)
+	go func() { <-s.Done(); cancel() }()
+	defer s.Close()
 
 	// Browser -> host: input events (binary) and commands (JSON).
 	for {
@@ -475,99 +268,62 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 		if len(b) == 0 {
 			continue
 		}
-		if b[0] == '{' {
-			var m browserMsg
-			if json.Unmarshal(b, &m) != nil {
-				continue
-			}
-			switch m.Type {
-			case "idr":
-				requestKey()
-			case "stop":
-				send(&stream.Msg{Type: stream.MsgStop})
-				return
-			case "clipboard":
-				if len(m.Text) <= stream.MaxClipboard {
-					send(&stream.Msg{Type: stream.MsgClipboard, Text: m.Text})
-				}
-			case "action":
-				send(&stream.Msg{Type: stream.MsgAction, Action: m.Action})
-			case "display":
-				// Restart the stream on another monitor; the new stream
-				// starts with a keyframe, deltas before it are useless.
-				req.Display = m.Display
-				needKey.Lock()
-				waitingKey = true
-				lastIDR = time.Now().Add(2 * time.Second)
-				needKey.Unlock()
-				send(&stream.Msg{Type: stream.MsgStart, Video: req.Video, Audio: req.Audio, Display: req.Display})
+		if b[0] != '{' {
+			// Each message is one or more length prefixed input events,
+			// already in wire format.
+			if validInput(b) {
+				s.input(b)
 			}
 			continue
 		}
-		// Each browser message is one or more length prefixed input events,
-		// already in wire format.
-		if !validInput(b) {
+		var m browserMsg
+		if json.Unmarshal(b, &m) != nil {
 			continue
 		}
-		// This waits while the network is gone. QUIC ends it when the
-		// connection does not come back (mesh.QUICConfig).
-		if _, err := input.Write(b); err != nil {
-			c.logf("client: connection to %s lost while sending input: %v", hello.Name, err)
-			out.json(map[string]any{"type": "error", "error": "connection to host lost"})
+		switch m.Type {
+		case "pin":
+			s.PIN(m.PIN)
+		case "repin":
+			s.NewPIN()
+		case "idr":
+			s.RequestKeyframe()
+		case "stop":
 			return
+		case "clipboard":
+			s.Clipboard(m.Text)
+		case "action":
+			s.Action(m.Action)
+		case "display":
+			s.SetDisplay(m.Display)
 		}
 	}
 }
 
-type sessionStats struct {
-	mu       sync.Mutex
-	frames   int
-	bytes    int
-	lost     int
-	skipped  int
-	rtt      time.Duration
-	lastSnap time.Time
-	lastRS   stream.ReassemblerStats
-}
-
-func (s *sessionStats) addFrame(n int) {
-	s.mu.Lock()
-	s.frames++
-	s.bytes += n
-	s.mu.Unlock()
-}
-func (s *sessionStats) addLost(n int)    { s.mu.Lock(); s.lost += n; s.mu.Unlock() }
-func (s *sessionStats) addSkipped(n int) { s.mu.Lock(); s.skipped += n; s.mu.Unlock() }
-func (s *sessionStats) setRTT(d time.Duration) {
-	s.mu.Lock()
-	s.rtt = d
-	s.mu.Unlock()
-}
-
-func (s *sessionStats) snapshot(rs stream.ReassemblerStats, path mesh.PathInfo) map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := time.Now()
-	dt := now.Sub(s.lastSnap).Seconds()
-	if s.lastSnap.IsZero() || dt <= 0 {
-		dt = 1
+// page is the event as the page wants it.
+func (e Event) page(display int) map[string]any {
+	m := map[string]any{"type": string(e.Kind)}
+	switch e.Kind {
+	case EventHello:
+		h := e.Hello
+		m["host"], m["paired"], m["codecs"], m["screen"] = h.Name, h.Paired, h.Codecs, h.Screen
+		m["displays"], m["features"], m["display"] = h.Displays, h.Features, display
+	case EventError, EventPairFailed:
+		m["error"] = e.Error
+	case EventStarted:
+		m["video"], m["audio"] = e.Video, e.Audio
+	case EventClipboard:
+		m["text"] = e.Text
+	case EventNotice:
+		m["notice"] = e.Notice
+	case EventStats:
+		st := e.Stats
+		path := "relay"
+		if st.Path.Direct {
+			path = "direct " + st.Path.Endpoint
+		}
+		m["fps"], m["kbps"], m["lost"], m["skipped"] = st.FPS, st.Kbps, st.Lost, st.Skipped
+		m["recovered"], m["rtt_ms"], m["path"] = st.Recovered, float64(st.RTT.Microseconds())/1000, path
 	}
-	pathStr := "relay"
-	if path.Direct {
-		pathStr = "direct " + path.Endpoint
-	}
-	m := map[string]any{
-		"type":      "stats",
-		"fps":       float64(s.frames) / dt,
-		"kbps":      float64(s.bytes) * 8 / 1000 / dt,
-		"lost":      s.lost,
-		"skipped":   s.skipped,
-		"recovered": rs.Recovered - s.lastRS.Recovered,
-		"rtt_ms":    float64(s.rtt.Microseconds()) / 1000,
-		"path":      pathStr,
-	}
-	s.frames, s.bytes, s.lost, s.skipped = 0, 0, 0, 0
-	s.lastSnap, s.lastRS = now, rs
 	return m
 }
 

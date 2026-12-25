@@ -5,6 +5,8 @@ import (
 	"math"
 	"os"
 	"testing"
+
+	"github.com/pion/opus"
 )
 
 // testdata/tone.opus: a second of 440 Hz as the host encodes it, each packet
@@ -14,24 +16,24 @@ func TestOpusDecoder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := newOpusDecoder()
+	d, err := opus.NewDecoderWithOutput(48000, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.close()
+	pcm := make([]float32, 2*5760)
 	var left []float64
 	packets := 0
 	for ; len(data) > 2; packets++ {
 		n := int(binary.BigEndian.Uint16(data))
-		pcm, err := d.decode(data[2 : 2+n])
+		got, err := d.DecodeToFloat32(data[2:2+n], pcm)
 		if err != nil {
 			t.Fatalf("packet %d: %v", packets, err)
 		}
-		if packets > 5 && len(pcm) != 480*8 {
-			t.Errorf("packet %d: %d bytes", packets, len(pcm))
+		if got != 480 {
+			t.Errorf("packet %d: %d frames", packets, got)
 		}
-		for ; len(pcm) > 0; pcm = pcm[8:] {
-			left = append(left, float64(math.Float32frombits(binary.LittleEndian.Uint32(pcm))))
+		for i := 0; i < got; i++ {
+			left = append(left, float64(pcm[2*i]))
 		}
 		data = data[2+n:]
 	}

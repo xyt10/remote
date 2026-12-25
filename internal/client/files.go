@@ -92,19 +92,77 @@ func jsonError(w http.ResponseWriter, err error) {
 	jsonReply(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 }
 
+// List reads a directory of a host: name inside path; both empty: where the
+// host starts. The answer has Path, Parent and Entries.
+func (c *Client) List(ctx context.Context, host, path, name string) (*stream.Msg, error) {
+	qc, s, err := c.fileOp(ctx, host, &stream.Msg{Type: stream.MsgFileList, Path: path, Text: name})
+	if err != nil {
+		return nil, err
+	}
+	defer qc.CloseWithError(0, "")
+	s.Close()
+	return result(s)
+}
+
+// Get reads a file of a host. open is told its name and size, and gives what
+// to write it to.
+func (c *Client) Get(ctx context.Context, host, path, name string, open func(name string, size int64) (io.Writer, error)) error {
+	qc, s, err := c.fileOp(ctx, host, &stream.Msg{Type: stream.MsgFileGet, Path: path, Text: name})
+	if err != nil {
+		return err
+	}
+	defer qc.CloseWithError(0, "")
+	stop := context.AfterFunc(ctx, func() { s.CancelRead(1) })
+	defer stop()
+	s.Close()
+	res, err := result(s)
+	if err != nil {
+		return err
+	}
+	w, err := open(res.Path, res.Size)
+	if err != nil {
+		return err
+	}
+	if _, err := io.CopyN(w, s, res.Size); err != nil {
+		return errors.New("download interrupted: " + err.Error())
+	}
+	return nil
+}
+
+// Put writes a file to a directory of a host ("": where it keeps uploads)
+// and returns where it is.
+func (c *Client) Put(ctx context.Context, host, path, name string, size int64, r io.Reader) (*stream.Msg, error) {
+	qc, s, err := c.fileOp(ctx, host, &stream.Msg{Type: stream.MsgFilePut, Path: path, Text: name, Size: size})
+	if err != nil {
+		return nil, err
+	}
+	defer qc.CloseWithError(0, "")
+	stop := context.AfterFunc(ctx, func() { s.CancelWrite(1); s.CancelRead(1) })
+	defer stop()
+	// If the host refuses, it answers at once and stops reading.
+	early := make(chan struct{})
+	var res *stream.Msg
+	var rerr error
+	go func() { res, rerr = result(s); close(early) }()
+	if _, err := io.CopyN(s, r, size); err != nil {
+		s.CancelWrite(1)
+		<-early
+		if rerr == nil {
+			rerr = errors.New("upload interrupted: " + err.Error())
+		}
+		return nil, rerr
+	}
+	s.Close()
+	<-early
+	return res, rerr
+}
+
 func (c *Client) handleFileList(w http.ResponseWriter, r *http.Request) {
 	if !c.allowed(w, r) {
 		return
 	}
 	q := r.URL.Query()
-	qc, s, err := c.fileOp(r.Context(), q.Get("host"), &stream.Msg{Type: stream.MsgFileList, Path: q.Get("path"), Text: q.Get("name")})
-	if err != nil {
-		jsonError(w, err)
-		return
-	}
-	defer qc.CloseWithError(0, "")
-	s.Close()
-	res, err := result(s)
+	res, err := c.List(r.Context(), q.Get("host"), q.Get("path"), q.Get("name"))
 	if err != nil {
 		jsonError(w, err)
 		return
@@ -119,23 +177,17 @@ func (c *Client) handleFileGet(w http.ResponseWriter, r *http.Request) {
 	if !c.allowed(w, r) {
 		return
 	}
-	q := r.URL.Query()
-	qc, s, err := c.fileOp(r.Context(), q.Get("host"), &stream.Msg{Type: stream.MsgFileGet, Path: q.Get("path"), Text: q.Get("name")})
-	if err != nil {
+	q, started := r.URL.Query(), false
+	err := c.Get(r.Context(), q.Get("host"), q.Get("path"), q.Get("name"), func(name string, size int64) (io.Writer, error) {
+		started = true
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		return w, nil
+	})
+	if err != nil && !started { // a short copy shows up as a failed download
 		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
 	}
-	defer qc.CloseWithError(0, "")
-	s.Close()
-	res, err := result(s)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(res.Path))
-	w.Header().Set("Content-Length", strconv.FormatInt(res.Size, 10))
-	io.CopyN(w, s, res.Size) // a short copy shows up as a failed download
 }
 
 func (c *Client) handleFilePut(w http.ResponseWriter, r *http.Request) {
@@ -151,30 +203,9 @@ func (c *Client) handleFilePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	qc, s, err := c.fileOp(r.Context(), q.Get("host"), &stream.Msg{Type: stream.MsgFilePut, Path: q.Get("path"), Text: q.Get("name"), Size: r.ContentLength})
+	res, err := c.Put(r.Context(), q.Get("host"), q.Get("path"), q.Get("name"), r.ContentLength, r.Body)
 	if err != nil {
 		jsonError(w, err)
-		return
-	}
-	defer qc.CloseWithError(0, "")
-	// If the host refuses, it answers at once and stops reading.
-	early := make(chan struct{})
-	var res *stream.Msg
-	var rerr error
-	go func() { res, rerr = result(s); close(early) }()
-	if _, err := io.CopyN(s, r.Body, r.ContentLength); err != nil {
-		s.CancelWrite(1)
-		<-early
-		if rerr == nil {
-			rerr = errors.New("upload interrupted: " + err.Error())
-		}
-		jsonError(w, rerr)
-		return
-	}
-	s.Close()
-	<-early
-	if rerr != nil {
-		jsonError(w, rerr)
 		return
 	}
 	jsonReply(w, http.StatusOK, map[string]any{"ok": true, "path": res.Path, "size": res.Size})

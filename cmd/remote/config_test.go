@@ -1,12 +1,12 @@
 package main
 
 import (
-	"context"
-	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"testing"
-	"time"
+
+	"github.com/xyt10/remote/internal/coord"
 )
 
 func TestJoinCode(t *testing.T) {
@@ -22,7 +22,7 @@ func TestJoinCode(t *testing.T) {
 	}
 }
 
-// What the start page saved stands in for missing arguments, but never
+// What the window saved stands in for missing arguments, but never
 // overrides a join code's own key.
 func TestCompleteArgs(t *testing.T) {
 	dir := t.TempDir()
@@ -42,23 +42,28 @@ func TestCompleteArgs(t *testing.T) {
 	}
 }
 
-func TestIdle(t *testing.T) {
-	var u pageUse
-	release := make(chan bool)
-	h := u.watch(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
-	served := make(chan bool)
-	go func() { h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil)); close(served) }()
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-	defer cancel()
-	time.Sleep(20 * time.Millisecond)
-	u.waitIdle(ctx, 100*time.Millisecond)
-	if ctx.Err() == nil {
-		t.Fatal("gave up during a request")
+func TestJoin(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("AppData", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("REMOTE_CONTROL", "")
+	t.Setenv("REMOTE_AUTHKEY", "")
+	srv := httptest.NewServer(coord.NewServer("secret", "").Handler())
+	defer srv.Close()
+	c := &computer{nf: nodeFlags{name: "test", state: filepath.Join(dir, "client")}}
+	for _, code := range []string{"", srv.URL, srv.URL + "#wrong", "http://127.0.0.1:1#secret"} {
+		if err := c.Join(t.Context(), code); err == nil {
+			t.Errorf("joined with %q", code)
+		}
 	}
-	release <- true
-	<-served
-	u.waitIdle(t.Context(), 100*time.Millisecond)
-	if u.active != 0 || time.Since(u.last) < 100*time.Millisecond {
-		t.Error("idle too early")
+	if s := c.State(t.Context()); s.Joined || s.Name == "" {
+		t.Errorf("%+v", s)
+	}
+	if err := c.Join(t.Context(), " "+srv.URL+"/#secret\n"); err != nil {
+		t.Fatal(err)
+	}
+	if s := c.State(t.Context()); !s.Joined || s.Control != srv.URL {
+		t.Errorf("%+v", s)
 	}
 }
