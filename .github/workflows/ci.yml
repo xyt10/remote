@@ -135,6 +135,30 @@ jobs:
           REMOTE_DESKTOP_TEST: "1"
           REMOTE_DESKTOP_OUT: ${{ github.workspace }}/desktop-out
         run: go test -count=1 -v -timeout 10m -run TestDesktop ./internal/host
+      # A program started from Explorer has a console of its own, and so has
+      # this one: it has to give way to the window, and closing that ends all.
+      - name: Double click (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          go build -o $env:RUNNER_TEMP\click\remote.exe ./cmd/remote
+          Start-Process $env:RUNNER_TEMP\click\remote.exe
+          $until = (Get-Date).AddSeconds(60)
+          do { Start-Sleep 1; $w = Get-Process remote -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -eq 'Remote' } until ($w -or (Get-Date) -gt $until)
+          Start-Sleep 3
+          Get-CimInstance Win32_Process -Filter "name='remote.exe'" | Format-Table ProcessId, ParentProcessId, CommandLine -Wrap
+          Get-Process | Where-Object MainWindowTitle | Format-Table Id, ProcessName, MainWindowTitle
+          New-Item -ItemType Directory -Force desktop-out | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
+          $i.Save("$pwd\desktop-out\click.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
+          if (-not $w) { Get-Content $env:APPDATA\remote\start\remote.log; throw 'no window' }
+          if ((Get-Process remote).Count -ne 2) { throw 'expected the program and its window' }
+          $w.CloseMainWindow()
+          Start-Sleep 5
+          if (Get-Process remote -ErrorAction SilentlyContinue) { throw 'still running' }
       # The way users run it: installed, started by the system, watched from
       # another node. The last step: it leaves the screen locked.
       - name: Installed host (Windows, macOS)
