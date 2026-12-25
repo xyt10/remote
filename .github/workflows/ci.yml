@@ -209,6 +209,24 @@ jobs:
           grep -q '<title>Remote</title>' page.html
           sleep 12
           if curl -fs http://127.0.0.1:47991/ -o /dev/null; then echo "still running"; exit 1; fi
+      # As with a double click: a window, and the end when it is closed.
+      - name: Open its window
+        run: |
+          open -n --stdout out.txt --stderr err.txt try/Remote.app --args start -ui 127.0.0.1:47992
+          for _ in $(seq 80); do grep -q '窗口已打开' out.txt && break; sleep 0.5; done
+          sleep 2; screencapture -x window.jpg || true
+          cat out.txt err.txt
+          grep -q '窗口已打开' out.txt
+          pkill -f 'Remote.app/Contents/MacOS/remote window'
+          sleep 3
+          if curl -fs http://127.0.0.1:47992/ -o /dev/null; then echo "still running"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: remote-mac-window
+          path: window.jpg
+          if-no-files-found: ignore
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         with:
           name: remote-mac-app

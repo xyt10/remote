@@ -97,6 +97,7 @@ func ownWindow(ctx context.Context, url string) bool {
 	for sc := bufio.NewScanner(out); sc.Scan(); {
 		if sc.Text() == windowReady && late.Stop() {
 			ready = true
+			fmt.Println("窗口已打开，关掉它程序就会退出。")
 		}
 	}
 	err = cmd.Wait()
