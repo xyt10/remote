@@ -345,6 +345,10 @@ func TestDesktopAudio(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
+	tone := filepath.Join(t.TempDir(), "tone.wav")
+	if out, err := exec.Command(ff, "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=880:duration=6", "-ar", "48000", "-ac", "2", tone).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
 	r, args, err := in.open(ctx)
 	if err != nil {
 		if noSoundCard(err) {
@@ -354,10 +358,6 @@ func TestDesktopAudio(t *testing.T) {
 	}
 	defer r.Close()
 	t.Logf("format %v", args)
-	tone := filepath.Join(t.TempDir(), "tone.wav")
-	if out, err := exec.Command(ff, "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=880:duration=6", "-ar", "48000", "-ac", "2", tone).CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
 	stop := playSound(t, tone)
 	defer stop()
 	if args[1] != "f32le" {
@@ -366,14 +366,15 @@ func TestDesktopAudio(t *testing.T) {
 	peak, bytes := 0.0, 0
 	buf := make([]byte, 4096)
 	start, heard := time.Now(), time.Duration(0)
-	// The rate is judged after 5 s. The player can take longer than that to
-	// start, the first time.
-	for time.Since(start) < 5*time.Second || peak < 0.001 && time.Since(start) < 20*time.Second {
+	// The first second takes in what has piled up until now; the 5 s after it
+	// are judged. The player can take longer than that to start, the first time.
+	const from, to = time.Second, 6 * time.Second
+	for time.Since(start) < to || peak < 0.001 && time.Since(start) < 20*time.Second {
 		n, err := io.ReadFull(r, buf)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if time.Since(start) < 5*time.Second {
+		if at := time.Since(start); at >= from && at < to {
 			bytes += n
 		}
 		for i := 0; i+4 <= n; i += 4 {
@@ -387,7 +388,7 @@ func TestDesktopAudio(t *testing.T) {
 	time.Sleep(time.Second) // the capture logs what it saw
 	secs := float64(bytes) / 48000 / 8
 	t.Logf("%.1f s of audio in 5 s, peak %.3f, first heard after %v", secs, peak, heard.Round(time.Millisecond))
-	if secs < 4 || secs > 6.5 {
+	if secs < 4.5 || secs > 5.5 {
 		t.Errorf("got %.1f s of audio in 5 s", secs)
 	}
 	if peak < 0.001 {

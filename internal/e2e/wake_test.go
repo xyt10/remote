@@ -12,6 +12,7 @@ import (
 
 	"github.com/xyt10/remote/internal/coord"
 	"github.com/xyt10/remote/internal/mesh"
+	"github.com/xyt10/remote/internal/testport"
 	"github.com/xyt10/remote/internal/wol"
 )
 
@@ -24,7 +25,7 @@ func TestWake(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	addr, state := freeAddr(t), filepath.Join(t.TempDir(), "nodes.json")
+	addr, state := testport.Free(t), filepath.Join(t.TempDir(), "nodes.json")
 	url := "http://" + addr
 	startCoord := func() (stop func()) {
 		cctx, ccancel := context.WithCancel(ctx)

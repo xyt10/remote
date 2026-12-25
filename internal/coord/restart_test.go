@@ -2,19 +2,15 @@ package coord
 
 import (
 	"context"
-	"net"
 	"testing"
 	"time"
+
+	"github.com/xyt10/remote/internal/testport"
 )
 
 // Both ports are free again when ListenAndServe returns.
 func TestRestartOnSamePort(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
+	addr := testport.Free(t)
 	for i := range 300 {
 		ctx, cancel := context.WithCancel(context.Background())
 		srv := NewServer("k", "")

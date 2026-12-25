@@ -29,6 +29,7 @@ import (
 	"github.com/xyt10/remote/internal/host"
 	"github.com/xyt10/remote/internal/mesh"
 	"github.com/xyt10/remote/internal/stream"
+	"github.com/xyt10/remote/internal/testport"
 )
 
 type recInjector struct {
@@ -76,27 +77,6 @@ func logf(t *testing.T) func(string, ...any) {
 	}
 }
 
-// freeAddr finds a port that is free for TCP and for UDP: the coordinator
-// uses both. Windows keeps whole ranges of either for itself.
-func freeAddr(t *testing.T) string {
-	var err error
-	for range 50 {
-		var ln net.Listener
-		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
-			continue
-		}
-		var pc net.PacketConn
-		pc, err = net.ListenPacket("udp", ln.Addr().String())
-		ln.Close()
-		if err == nil {
-			pc.Close()
-			return ln.Addr().String()
-		}
-	}
-	t.Fatal(err)
-	return ""
-}
-
 func setup(t *testing.T, ctx context.Context, forceRelay bool, loss float64) (*host.Host, *recInjector, string) {
 	h, inj, base, _ := setupWithCoord(t, ctx, forceRelay, loss)
 	return h, inj, base
@@ -129,7 +109,7 @@ func newClient(t *testing.T, ctx context.Context, coordURL, name string) string 
 }
 
 func setupWithCoord(t *testing.T, ctx context.Context, forceRelay bool, loss float64, opts ...func(*host.Config)) (*host.Host, *recInjector, string, string) {
-	addr := freeAddr(t)
+	addr := testport.Free(t)
 	srv := coord.NewServer("k", "")
 	srv.Logf = logf(t)
 	go func() {
