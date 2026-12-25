@@ -144,6 +144,9 @@ const (
 // MaxClipboard is the largest clipboard text synced, in bytes.
 const MaxClipboard = 512 << 10
 
+// ErrTakenOver ends a session because another client started one.
+const ErrTakenOver = "another client started streaming"
+
 // Actions.
 const (
 	ActionLock = "lock" // lock the host's screen

@@ -116,3 +116,46 @@ func ParseInput(b []byte) (*InputEvent, error) {
 	}
 	return e, nil
 }
+
+// AppendInput appends an event with its length prefix, the inverse of
+// ReadInput.
+func AppendInput(b []byte, e *InputEvent) []byte {
+	be := binary.BigEndian
+	at := len(b)
+	b = append(b, 0, e.Type)
+	flag := func(v bool) byte {
+		if v {
+			return 1
+		}
+		return 0
+	}
+	switch e.Type {
+	case InputKey:
+		b = append(be.AppendUint16(b, e.Code), flag(e.Down))
+	case InputMouseRel, InputScroll:
+		b = be.AppendUint16(b, uint16(clamp16(e.X)))
+		b = be.AppendUint16(b, uint16(clamp16(e.Y)))
+	case InputMouseAbs:
+		b = be.AppendUint16(b, uint16(min(max(e.X, 0), 65535)))
+		b = be.AppendUint16(b, uint16(min(max(e.Y, 0), 65535)))
+	case InputMouseBtn:
+		b = append(b, e.Button, flag(e.Down))
+	case InputGamepad:
+		b = be.AppendUint32(append(b, e.Pad), e.Buttons)
+		for _, v := range []int16{e.LX, e.LY, e.RX, e.RY} {
+			b = be.AppendUint16(b, uint16(v))
+		}
+		b = append(b, e.LT, e.RT)
+	case InputGamepadOff:
+		b = append(b, e.Pad)
+	case InputText:
+		b = append(b, e.Text[:min(len(e.Text), MaxInputText)]...)
+	}
+	b[at] = byte(len(b) - at - 1)
+	return b
+}
+
+// MaxInputText is the longest text in one event, in bytes.
+const MaxInputText = 250
+
+func clamp16(v int32) int16 { return int16(min(max(v, -32768), 32767)) }

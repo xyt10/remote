@@ -536,7 +536,7 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 	h.mu.Unlock()
 	if old != nil {
 		// One stream at a time: a new viewer takes over the screen.
-		old.ctrl.send(&stream.Msg{Type: stream.MsgError, Error: "another client started streaming"})
+		old.ctrl.send(&stream.Msg{Type: stream.MsgError, Error: stream.ErrTakenOver})
 		h.stopSession(old)
 	}
 
