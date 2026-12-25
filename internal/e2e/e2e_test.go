@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -655,6 +656,47 @@ func TestRestartStreamMidSession(t *testing.T) {
 	for frames < 5 {
 		if _, err := next(t, ws, &frames); err != nil {
 			t.Fatalf("restarted stream: %d frames in 2 s: %v", frames, err)
+		}
+	}
+}
+
+// The network may be gone for some seconds while the user moves the mouse. The
+// session goes on after that, and nothing is lost.
+func TestInputSurvivesPause(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	h, inj, _, url := setupWithCoord(t, ctx, false, 0)
+	var gone atomic.Bool
+	cn, err := mesh.Start(ctx, mesh.Config{ControlURL: url, AuthKey: "k", Name: "tablet", StateDir: t.TempDir(), DebugDrop: gone.Load, Logf: logf(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(client.New(cn, logf(t)).Handler())
+	t.Cleanup(ts.Close)
+	if !within(10*time.Second, func() bool { p, ok := cn.FindPeer("desk"); return ok && p.Online }) {
+		t.Fatal("host never showed up")
+	}
+	ws, send := dialSession(t, ts.URL, "jpeg")
+	pairAndStream(t, h, ws, send)
+
+	const moves = 40000
+	go func() {
+		move := []byte{5, stream.InputMouseRel, 0, 1, 0, 1}
+		for range moves / 100 {
+			send(bytes.Repeat(move, 100))
+		}
+	}()
+	gone.Store(true)
+	time.AfterFunc(5*time.Second, func() { gone.Store(false) })
+	ws.SetReadDeadline(time.Now().Add(30 * time.Second))
+	frames := 0
+	for inj.count() < moves {
+		m, err := next(t, ws, &frames)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m["type"] == "error" {
+			t.Fatalf("the session ended: %v, %d of %d moves arrived", m["error"], inj.count(), moves)
 		}
 	}
 }

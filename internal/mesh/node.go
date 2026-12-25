@@ -33,11 +33,12 @@ type Config struct {
 	ControlURL string // e.g. http://coord.example.com:7470
 	AuthKey    string
 	Name       string
-	StateDir   string  // holds node.key
-	Port       int     // local UDP port, 0 = random
-	Host       bool    // advertise as a streaming host
-	ForceRelay bool    // never use direct paths (debugging)
-	DebugLoss  float64 // drop this fraction of incoming packets (testing)
+	StateDir   string      // holds node.key
+	Port       int         // local UDP port, 0 = random
+	Host       bool        // advertise as a streaming host
+	ForceRelay bool        // never use direct paths (debugging)
+	DebugLoss  float64     // drop this fraction of incoming packets (testing)
+	DebugDrop  func() bool // drop an incoming packet when true (testing)
 	Logf       func(string, ...any)
 }
 
@@ -118,6 +119,7 @@ func Start(ctx context.Context, cfg Config) (*Node, error) {
 	n.conn = newConn(priv, udp, cfg.Logf)
 	n.conn.forceRelay = cfg.ForceRelay
 	n.conn.debugLoss = cfg.DebugLoss
+	n.conn.debugDrop = cfg.DebugDrop
 	n.conn.localEPs = localEndpoints(udp.LocalAddr().(*net.UDPAddr).Port)
 	n.conn.onObserved = func(a netip.AddrPort) {
 		cfg.Logf("mesh: public endpoint is %s", a)

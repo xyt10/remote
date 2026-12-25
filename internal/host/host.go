@@ -359,7 +359,7 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 	for {
 		m, err := stream.ReadMsg(s)
 		if err != nil {
-			h.cfg.Logf("host: %s disconnected", name)
+			h.cfg.Logf("host: %s disconnected (%v)", name, err)
 			return
 		}
 		switch m.Type {

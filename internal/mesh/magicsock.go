@@ -83,6 +83,7 @@ type Conn struct {
 	onObserved func(netip.AddrPort)
 	forceRelay bool
 	debugLoss  float64
+	debugDrop  func() bool
 }
 
 // newConn makes a Conn; it does nothing before start.
@@ -360,7 +361,7 @@ func (c *Conn) handleDiscoRelay(from key.Public, pkt []byte) {
 // ---- receive paths ----
 
 func (c *Conn) deliver(from key.Public, b []byte) {
-	if c.debugLoss > 0 && rand.Float64() < c.debugLoss {
+	if c.debugLoss > 0 && rand.Float64() < c.debugLoss || c.debugDrop != nil && c.debugDrop() {
 		return
 	}
 	select {

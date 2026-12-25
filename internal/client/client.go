@@ -340,6 +340,9 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 		for {
 			m, err := stream.ReadMsg(ctrl)
 			if err != nil {
+				if ctx.Err() == nil {
+					c.logf("client: connection to %s lost: %v", hello.Name, err)
+				}
 				out.json(map[string]any{"type": "error", "error": "connection to host lost"})
 				return
 			}
@@ -482,8 +485,10 @@ func (c *Client) handleSession(ws *websocket.Conn) {
 		if !validInput(b) {
 			continue
 		}
-		input.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		// This waits while the network is gone. QUIC ends it when the
+		// connection does not come back (mesh.QUICConfig).
 		if _, err := input.Write(b); err != nil {
+			c.logf("client: connection to %s lost while sending input: %v", hello.Name, err)
 			out.json(map[string]any{"type": "error", "error": "connection to host lost"})
 			return
 		}
