@@ -18,4 +18,4 @@
 - **Mac**：打开 系统设置 → 隐私与安全性，拉到下面点“仍要打开”。
 - **Linux**：先运行 `chmod +x remote-linux-amd64`。
 
-完整说明见 [README](https://github.com/xyt10/remote/blob/v@VERSION@/README.md)。`SHA256SUMS.txt` 用来核对文件是否完整，`THIRD_PARTY_NOTICES.zip` 是内置程序的许可证和源码地址。
+完整说明见 [README](https://github.com/xyt10/remote/blob/v@VERSION@/README.md)。`SHA256SUMS.txt` 用来核对文件是否完整，`THIRD_PARTY_NOTICES.zip` 是内置程序的来源和源码地址，许可证全文用 `remote licenses` 查看。
