@@ -26,6 +26,7 @@ for target in $TARGETS; do
   if [ "$BUNDLE" != 0 ]; then
     echo "fetching bundled programs for $target"
     scripts/deps.sh "$os" "$arch" "$assets"
+    scripts/library-licenses.sh "$os" "$arch" "$kind" >>"$assets/NOTICE.txt"
     {
       cat "$assets/NOTICE.txt"
       printf '\n\n===== Archivo (typeface) =====\n\n'
