@@ -5,6 +5,7 @@ import (
 	"math"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -91,23 +92,19 @@ func TestH264(t *testing.T) {
 				t.Fatal(err)
 			}
 			count := func() int { mu.Lock(); defer mu.Unlock(); return len(got) }
-			behind := 0
-			if which == "ffmpeg" {
-				behind = 3 // depends on how its input arrives while it looks for the format
-			}
 			for i, f := range frames {
 				start := time.Now()
 				if err := d.Decode(f, int64(i*1000)); err != nil {
 					t.Fatal(err)
 				}
 				// Every picture comes without another frame pushing it out.
-				for count() <= i-behind && time.Since(start) < 5*time.Second {
+				for count() <= i && time.Since(start) < 5*time.Second {
 					time.Sleep(200 * time.Microsecond)
 				}
-				if n := count(); n < i+1-behind || n > i+1 {
+				if count() != i+1 {
 					t.Fatalf("%d pictures after %d frames", count(), i+1)
 				}
-				if behind == 0 && (i == 0 || i == len(frames)-1) {
+				if i == 0 || i == len(frames)-1 {
 					t.Logf("frame %d took %v", i, at[i].Sub(start))
 				}
 			}
@@ -127,6 +124,34 @@ func TestH264(t *testing.T) {
 	}
 }
 
+// Frames that arrive all at once must not put it behind.
+func TestFFmpegBurst(t *testing.T) {
+	ff, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("no ffmpeg")
+	}
+	frames := testStream(t, h264Args...)
+	for range 5 {
+		var n atomic.Int32
+		d, err := newFFmpeg(Options{Logf: t.Logf, FFmpeg: ff, Out: func(*Picture) { n.Add(1) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, f := range frames {
+			if err := d.Decode(f, int64(i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for end := time.Now().Add(10 * time.Second); int(n.Load()) < len(frames) && time.Now().Before(end); {
+			time.Sleep(time.Millisecond)
+		}
+		if int(n.Load()) != len(frames) {
+			t.Errorf("%d pictures of %d", n.Load(), len(frames))
+		}
+		d.Close()
+	}
+}
+
 func TestJPEG(t *testing.T) {
 	ff, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -135,7 +160,7 @@ func TestJPEG(t *testing.T) {
 	for _, format := range []string{"yuvj420p", "yuvj422p", "yuvj444p"} {
 		b, err := exec.Command(ff, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=0x202020:s=1366x770",
 			"-vf", "drawbox=0:0:300:300:c=red:t=fill,drawbox=400:0:300:300:c=lime:t=fill,drawbox=800:0:300:300:c=blue:t=fill,drawbox=0:400:300:300:c=white:t=fill,format="+format,
-			"-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", "-f", "mjpeg", "-").Output()
+			"-frames:v", "1", "-c:v", "mjpeg", "-thread_type", "slice", "-threads", "4", "-q:v", "2", "-f", "mjpeg", "-").Output()
 		if err != nil {
 			t.Fatal(err)
 		}

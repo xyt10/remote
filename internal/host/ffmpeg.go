@@ -366,7 +366,9 @@ func (v *ffmpegVideo) args() []string {
 		args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-fflags", "nobuffer"}
 		args = append(args, in...)
 		args = append(args, rate...)
-		return append(args, "-vf", scaleFilter(v.params)+"format=yuvj420p", "-c:v", "mjpeg", "-q:v", strconv.Itoa(q),
+		// Threads that take a picture each would keep it until the next ones
+		// come.
+		return append(args, "-vf", scaleFilter(v.params)+"format=yuvj420p", "-c:v", "mjpeg", "-thread_type", "slice", "-q:v", strconv.Itoa(q),
 			"-an", "-f", "mjpeg", "-flush_packets", "1", "pipe:1")
 	}
 	gop := int(v.cfg.GOP.Seconds() * float64(v.params.FPS))

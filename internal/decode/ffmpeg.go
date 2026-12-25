@@ -11,8 +11,7 @@ import (
 )
 
 // ffmpegDecoder has ffmpeg decode. It is started when the size of the
-// pictures is known, and again when it changes. It hands a picture over when
-// it gets the next one, so it is always one behind, sometimes two or three.
+// pictures is known, and again when it changes.
 type ffmpegDecoder struct {
 	o    Options
 	sps  SPS
@@ -59,9 +58,11 @@ func (d *ffmpegDecoder) Decode(data []byte, pts int64) error {
 }
 
 func (d *ffmpegDecoder) start() error {
+	// With more than one thread for its output, it would keep pictures until
+	// the next ones come.
 	cmd := exec.Command(d.o.FFmpeg, "-hide_banner", "-loglevel", "error", "-probesize", "32", "-analyzeduration", "0",
 		"-flags", "low_delay", "-thread_type", "slice", "-f", "h264", "-i", "pipe:0",
-		"-fps_mode", "passthrough", "-flush_packets", "1", "-f", "rawvideo", "-pix_fmt", "nv12", "pipe:1")
+		"-threads", "1", "-fps_mode", "passthrough", "-flush_packets", "1", "-f", "rawvideo", "-pix_fmt", "nv12", "pipe:1")
 	hide(cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
