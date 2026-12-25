@@ -127,7 +127,9 @@ func editorState() string {
 	}
 	front, _, _ := procGetForeground.Call()
 	focus := focusedWindow()
-	s := fmt.Sprintf("front %#x %s, focus %#x %s", front, class(front), focus, class(focus))
+	var title [200]uint16
+	user32.NewProc("GetWindowTextW").Call(front, uintptr(unsafe.Pointer(&title[0])), uintptr(len(title)))
+	s := fmt.Sprintf("front %#x %s %q, focus %#x %s", front, class(front), windows.UTF16ToString(title[:]), focus, class(focus))
 	windows.EnumChildWindows(windows.HWND(front), windows.NewCallback(func(h, _ uintptr) uintptr {
 		if c := class(h); strings.Contains(c, "Edit") {
 			visible, _, _ := procIsVisible.Call(h)

@@ -66,6 +66,9 @@ jobs:
           reg.exe add HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE /v DisablePrivacyExperience /t REG_DWORD /d 1 /f
           reg.exe add HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced /v StartShownOnUpgrade /t REG_DWORD /d 1 /f
           Get-Process WWAHost, WebViewHost, UserOOBEBroker, CloudExperienceHostBroker -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName; Stop-Process $_ -Force }
+          # The offer to install WSL comes back every now and then, in a terminal
+          # window that takes the keyboard. Start a program that does nothing instead.
+          reg.exe add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe" /v Debugger /t REG_SZ /d "$env:windir\System32\systray.exe" /f
           # The start menu and an offer to install WSL open by themselves then.
           Get-CimInstance Win32_StartupCommand | Format-Table Command, Location -Wrap
           $until = (Get-Date).AddSeconds(60)
