@@ -115,8 +115,9 @@ func startPrivacy(logf func(string, ...any)) (end func(), err error) {
 		p.restore()
 		return nil, err
 	}
-	stop, loop := make(chan struct{}), make(chan uintptr, 1)
+	stop, stopped, loop := make(chan struct{}), make(chan struct{}), make(chan uintptr, 1)
 	go func() {
+		defer close(stopped)
 		// Night Shift, a new monitor and others set tables of their own.
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
@@ -163,6 +164,7 @@ func startPrivacy(logf func(string, ...any)) (end func(), err error) {
 				}
 			}
 		}
+		<-stopped
 		p.restore()
 	}, nil
 }
