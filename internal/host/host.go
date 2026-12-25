@@ -370,10 +370,13 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 
 	var sess *session
 	var pairErr error             // why the last PIN request was refused
+	watching := false             // since the first stream until the client stops
 	lockEnd, left := false, false // left: on purpose
 	defer func() {
 		if sess != nil {
 			h.stopSession(sess)
+		}
+		if watching {
 			h.watcherGone(lockEnd, left)
 		}
 	}()
@@ -425,12 +428,15 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 				ctrl.send(&stream.Msg{Type: stream.MsgError, Error: err.Error()})
 				continue
 			}
+			watching = true
 		case stream.MsgStop:
 			if sess != nil {
 				h.stopSession(sess)
 				sess = nil
-				left = true
-				h.watcherGone(lockEnd, left)
+			}
+			if watching {
+				watching = false
+				h.watcherGone(lockEnd, true)
 			}
 		case stream.MsgIDR:
 			if sess != nil {

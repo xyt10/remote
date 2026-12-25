@@ -269,9 +269,9 @@ func runLoginHost(ctx context.Context) error {
 		if err := os.MkdirAll(state, 0o700); err != nil {
 			return err
 		}
-		for _, name := range []string{"node.key", "paired.json"} {
+		for _, name := range []string{"node.key", "paired.json", "password.key"} {
 			b, err := os.ReadFile(filepath.Join(cfg.State, name))
-			if errors.Is(err, os.ErrNotExist) && name == "paired.json" {
+			if errors.Is(err, os.ErrNotExist) && name != "node.key" {
 				os.Remove(filepath.Join(state, name))
 				continue
 			}

@@ -109,4 +109,18 @@ func TestSession(t *testing.T) {
 	if done(stream.ActionLock)() {
 		t.Error("locked without being asked")
 	}
+	// A stream that cannot start again is over as well.
+	mu.Lock()
+	did = nil
+	mu.Unlock()
+	s = open(client.Options{LockEnd: true})
+	wait(client.EventStarted)
+	s.SetVideo(stream.VideoParams{Codec: "none"})
+	for e := range events {
+		if e.Kind == client.EventError {
+			break
+		}
+	}
+	s.Close()
+	waitFor(t, "the lock", done(stream.ActionLock))
 }

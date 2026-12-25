@@ -263,7 +263,7 @@ func installServiceElevated(from string, args []string, wake bool) error {
 	// Keep the identity and the paired devices of a host that ran as the
 	// user before.
 	if _, err := os.Stat(filepath.Join(state, "node.key")); errors.Is(err, os.ErrNotExist) && from != "" {
-		for _, f := range []string{"node.key", "paired.json"} {
+		for _, f := range []string{"node.key", "paired.json", "password.key"} {
 			if b, err := os.ReadFile(filepath.Join(from, f)); err == nil {
 				if err := os.WriteFile(filepath.Join(state, f), b, 0o600); err != nil {
 					return err
