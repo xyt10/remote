@@ -406,9 +406,8 @@ func startSCKAudio(ctx context.Context, logf func(string, ...any)) (io.ReadClose
 // pump writes the samples, and silence whenever macOS delivers nothing, so
 // the encoder keeps a steady clock.
 func (s *sckAudio) pump(ctx context.Context, w io.Writer, rate int) error {
-	const gap = 60 * time.Millisecond
 	silence := make([]byte, rate/50*8) // 20 ms
-	last := time.Now()
+	clock := newAudioClock(time.Now())
 	t := time.NewTicker(20 * time.Millisecond)
 	defer t.Stop()
 	for {
@@ -418,13 +417,12 @@ func (s *sckAudio) pump(ctx context.Context, w io.Writer, rate int) error {
 		case <-s.done:
 			return s.err
 		case b := <-s.pcm:
-			last = time.Now()
 			if _, err := w.Write(b); err != nil {
 				return err
 			}
+			clock.sound(time.Now(), time.Duration(len(b)/8)*time.Second/time.Duration(rate))
 		case <-t.C:
-			if time.Since(last) > gap {
-				last = last.Add(20 * time.Millisecond)
+			for len(s.pcm) == 0 && clock.silence(time.Now(), 20*time.Millisecond) {
 				if _, err := w.Write(silence); err != nil {
 					return err
 				}

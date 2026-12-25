@@ -345,6 +345,11 @@ func TestDesktopAudio(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
+	// First of all: what comes in before the reading starts would count, too.
+	tone := filepath.Join(t.TempDir(), "tone.wav")
+	if out, err := exec.Command(ff, "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=880:duration=6", "-ar", "48000", "-ac", "2", tone).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
 	r, args, err := in.open(ctx)
 	if err != nil {
 		if noSoundCard(err) {
@@ -354,10 +359,6 @@ func TestDesktopAudio(t *testing.T) {
 	}
 	defer r.Close()
 	t.Logf("format %v", args)
-	tone := filepath.Join(t.TempDir(), "tone.wav")
-	if out, err := exec.Command(ff, "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=880:duration=6", "-ar", "48000", "-ac", "2", tone).CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
 	stop := playSound(t, tone)
 	defer stop()
 	if args[1] != "f32le" {
@@ -387,7 +388,7 @@ func TestDesktopAudio(t *testing.T) {
 	time.Sleep(time.Second) // the capture logs what it saw
 	secs := float64(bytes) / 48000 / 8
 	t.Logf("%.1f s of audio in 5 s, peak %.3f, first heard after %v", secs, peak, heard.Round(time.Millisecond))
-	if secs < 4 || secs > 6.5 {
+	if secs < 4 || secs > 5.7 {
 		t.Errorf("got %.1f s of audio in 5 s", secs)
 	}
 	if peak < 0.001 {

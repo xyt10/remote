@@ -131,7 +131,7 @@ func loopback(ctx context.Context, w io.Writer, format *pcmFormat, ready chan<- 
 	// then, so the encoder keeps a steady clock and the client's buffer
 	// does not drain into a long gap.
 	silence := make([]byte, format.rate/100*block) // 10 ms
-	lastData, lastCheck := time.Now(), time.Now()
+	clock, lastCheck := newAudioClock(time.Now()), time.Now()
 	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -153,7 +153,6 @@ func loopback(ctx context.Context, w io.Writer, format *pcmFormat, ready chan<- 
 				}
 			}
 		}
-		got := false
 		for {
 			var frames uint32
 			if err := cc.GetNextPacketSize(&frames); err != nil {
@@ -179,15 +178,12 @@ func loopback(ctx context.Context, w io.Writer, format *pcmFormat, ready chan<- 
 			if _, err := w.Write(chunk); err != nil {
 				return err
 			}
-			got = true
+			clock.sound(time.Now(), time.Duration(frames)*time.Second/time.Duration(format.rate))
 		}
-		if got {
-			lastData = time.Now()
-		} else if time.Since(lastData) >= 10*time.Millisecond {
+		for clock.silence(time.Now(), 10*time.Millisecond) {
 			if _, err := w.Write(silence); err != nil {
 				return err
 			}
-			lastData = lastData.Add(10 * time.Millisecond)
 		}
 	}
 }
