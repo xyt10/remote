@@ -85,8 +85,9 @@ type Conn struct {
 	debugLoss  float64
 }
 
+// newConn makes a Conn; it does nothing before start.
 func newConn(priv key.Private, udp *net.UDPConn, logf func(string, ...any)) *Conn {
-	c := &Conn{
+	return &Conn{
 		priv:     priv,
 		pub:      priv.Public(),
 		udp:      udp,
@@ -98,9 +99,13 @@ func newConn(priv key.Private, udp *net.UDPConn, logf func(string, ...any)) *Con
 		byEP:     map[netip.AddrPort]key.Public{},
 		pings:    map[disco.TxID]pendingPing{},
 	}
+}
+
+// start begins to receive. Packets can arrive at once, when others still know
+// this port from before a restart, so everything has to be set by now.
+func (c *Conn) start() {
 	go c.readUDP()
 	go c.heartbeat()
-	return c
 }
 
 // ---- net.PacketConn ----
