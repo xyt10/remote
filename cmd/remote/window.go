@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -37,6 +38,7 @@ func runWindow(args []string) error {
 	if !strings.HasPrefix(fs.Arg(0), window.Local) {
 		return errors.New("usage: remote window http://127.0.0.1:PORT/")
 	}
+	signal.Reset() // there is nothing to wind up here
 	// The program that opened the window is gone when the input ends.
 	gone := make(chan struct{})
 	go func() { io.Copy(io.Discard, os.Stdin); close(gone) }()
