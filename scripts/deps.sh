@@ -30,7 +30,7 @@ fetch() {
   local f="$cache/$2"
   if [ ! -s "$f" ]; then
     echo "  downloading $1" >&2
-    curl -fsSL --retry 3 -o "$f.part" "$1" || { rm -f "$f.part"; return 1; }
+    curl -fsSL --retry 6 -o "$f.part" "$1" || { rm -f "$f.part"; return 1; }
     mv "$f.part" "$f" || return 1
   fi
   echo "$f"

@@ -35,7 +35,7 @@ const (
 	setStatusBar = 10 // ICoreWebView2Settings
 	setDevTools  = 12
 	setZoom      = 18
-	setKeys      = 4 // ICoreWebView2Settings3
+	setKeys      = 24 // ICoreWebView2Settings3, which goes on after Settings and Settings2
 
 	permGetKind = 4 // ICoreWebView2PermissionRequestedEventArgs
 	permPut     = 7
