@@ -27,15 +27,18 @@
 
 ## 获取程序
 
-**下载**：每次推送后 GitHub Actions 都会编出带内置程序的发布版。到仓库的 Actions → CI → 最近一次成功的运行 → Artifacts 里下载（需要登录 GitHub，保留 14 天）：
+**下载**（[所有版本](https://github.com/xyt10/remote/releases)，不用登录）：
 
-| Artifact | 里面的文件 | 系统 |
-|---|---|---|
-| `remote-binaries` | `remote-windows-amd64.exe` / `remote-windows-arm64.exe` | Windows 10 / 11 |
-| `remote-mac-app` | `Remote-mac-apple-silicon.zip` / `Remote-mac-intel.zip`，解压出 `Remote.app` | macOS |
-| `remote-binaries` | `remote-linux-amd64` / `remote-linux-arm64` | Linux |
+| 系统 | 文件 |
+|---|---|
+| Windows 10 / 11 | [remote-windows-amd64.exe](https://github.com/xyt10/remote/releases/latest/download/remote-windows-amd64.exe)，ARM 处理器用 [remote-windows-arm64.exe](https://github.com/xyt10/remote/releases/latest/download/remote-windows-arm64.exe) |
+| Mac，Apple 芯片 | [Remote-mac-apple-silicon.zip](https://github.com/xyt10/remote/releases/latest/download/Remote-mac-apple-silicon.zip)，解压出 `Remote.app` |
+| Mac，Intel 芯片 | [Remote-mac-intel.zip](https://github.com/xyt10/remote/releases/latest/download/Remote-mac-intel.zip)，解压出 `Remote.app` |
+| Linux | [remote-linux-amd64](https://github.com/xyt10/remote/releases/latest/download/remote-linux-amd64)，ARM 用 [remote-linux-arm64](https://github.com/xyt10/remote/releases/latest/download/remote-linux-arm64) |
 
-（`remote-binaries` 里也有 Mac 的命令行程序 `remote-darwin-*`。下文命令里的 `remote` 指你下载的那个文件；用 `Remote.app` 的话，命令行程序是 `Remote.app/Contents/MacOS/remote`。）
+同样的文件也在仓库的 [Packages](https://github.com/xyt10/remote/packages) 里，点开版本，在 Assets 一栏下载。下文命令里的 `remote` 指你下载的那个文件；用 `Remote.app` 的话，命令行程序是 `Remote.app/Contents/MacOS/remote`。
+
+想试还没发布的改动：Actions → CI → 最近一次成功的运行 → Artifacts（需要登录 GitHub，保留 14 天）。
 
 **自己编**：需要 Go 1.24+、bash、curl、tar（带 xz）、unzip、gzip，然后 `./scripts/build.sh`，结果在 `dist/`。
 
@@ -363,6 +366,10 @@ internal/client     客户端：会话桥接 + 网页（web/）
 internal/bundle     发布版内置的 ffmpeg / 驱动安装包，用到时解压并校验
 internal/e2e        端到端测试
 ```
+
+### 发布新版本
+
+Actions → Release → Run workflow，在 `main` 上填版本号（如 `0.2.0`）。它会编好每个平台的程序，发布到 Releases 和 Packages。同一个版本号不能发两次。
 
 ## 还没做的
 

@@ -1,0 +1,126 @@
+name: Release
+
+# Builds the programs of every platform and publishes them as a GitHub
+# release and in GitHub Packages. Started by hand, on main:
+#   Actions -> Release -> Run workflow -> version, e.g. 0.2.0
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, e.g. 0.2.0"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: A new version of main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::releases are made from main"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::a version looks like 0.2.0"; exit 1; }
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" --silent 2>/dev/null; then
+            echo "::error::v$VERSION exists already"; exit 1
+          fi
+
+  build:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@v4
+        with:
+          path: .cache/deps
+          key: deps-${{ hashFiles('scripts/deps.sh') }}
+      - run: scripts/build.sh
+      - name: The right version, with its programs inside
+        run: dist/remote-linux-amd64 version | tee /dev/stderr | grep -qx "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries
+          path: dist/
+          retention-days: 3
+
+  mac-app:
+    needs: build
+    runs-on: macos-15-intel # signs for both kinds of Mac
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: dist
+      - name: Pack
+        run: |
+          scripts/mac-app.sh dist/remote-darwin-arm64 Remote-mac-apple-silicon.zip
+          scripts/mac-app.sh dist/remote-darwin-amd64 Remote-mac-intel.zip
+      - name: Start it
+        run: |
+          mkdir try && ditto -x -k Remote-mac-intel.zip try
+          open -n try/Remote.app --args start -open=false -ui 127.0.0.1:47991 -idle 5s
+          for _ in $(seq 40); do curl -fs http://127.0.0.1:47991/ -o page.html && break; sleep 0.5; done
+          grep -q '<title>Remote</title>' page.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-app
+          path: Remote-mac-*.zip
+          retention-days: 3
+
+  publish:
+    needs: mac-app
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: in
+      - name: Collect the files
+        run: |
+          mkdir out
+          mv in/mac-app/Remote-mac-*.zip in/binaries/remote-{windows,linux}-* out/
+          (cd in/binaries && zip -q ../../out/THIRD_PARTY_NOTICES.zip THIRD_PARTY_NOTICES-*.txt)
+          (cd out && sha256sum * >../SHA256SUMS.txt && mv ../SHA256SUMS.txt .)
+          cat out/SHA256SUMS.txt
+      - name: Release (a draft until everything is there)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sed "s/@VERSION@/$VERSION/g" .github/release-notes.md >notes.md
+          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "Remote $VERSION" --notes-file notes.md out/*
+      - name: Packages
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/publish-packages.sh "$VERSION" out
+      - name: The package gives back what went in
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          base=https://maven.pkg.github.com/$GITHUB_REPOSITORY/io/github/xyt10/remote/$VERSION/remote-$VERSION
+          for f in windows-amd64.exe windows-arm64.exe linux-amd64.bin linux-arm64.bin mac-apple-silicon.zip mac-intel.zip; do
+            sum=$(curl -fsSL -u "x-access-token:$GITHUB_TOKEN" "$base-$f" | sha256sum | cut -d' ' -f1)
+            grep "^$sum " out/SHA256SUMS.txt
+          done
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "v$VERSION" --draft=false --latest

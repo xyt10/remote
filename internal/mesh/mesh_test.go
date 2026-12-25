@@ -4,12 +4,16 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/netip"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/xyt10/remote/internal/coord"
+	"github.com/xyt10/remote/internal/disco"
+	"github.com/xyt10/remote/internal/key"
 )
 
 const testALPN = "remote-test"
@@ -178,6 +182,50 @@ func TestCloseFreesPort(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("Close does not return")
 		}
+	}
+}
+
+// Others may still send to a node's port when it starts again (hosts have a
+// fixed one). Only the race detector sees what goes wrong here.
+func TestPacketsDuringStart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	url := startCoord(t, ctx)
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	free, err := net.ListenUDP("udp", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := free.LocalAddr().(*net.UDPAddr).Port
+	free.Close()
+	priv, err := key.LoadOrCreate(filepath.Join(t.TempDir(), "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkt := disco.Encode(&disco.Message{Type: disco.TypeStunResponse, TxID: disco.NewTxID(), Addr: netip.MustParseAddrPort("192.0.2.1:1")}, priv)
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	defer func() { close(stop); <-stopped }()
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				c.WriteToUDP(pkt, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+			}
+		}
+	}()
+	for range 25 {
+		n, err := Start(ctx, Config{ControlURL: url, AuthKey: "secret", Name: "a", StateDir: t.TempDir(), Port: port, Logf: testLogf(t)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.Close()
 	}
 }
 

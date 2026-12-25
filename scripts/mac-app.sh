@@ -10,6 +10,9 @@ trap 'rm -rf "$tmp"' EXIT
 app="$tmp/Remote.app"
 mkdir -p "$app/Contents/MacOS"
 cp "$(dirname "$0")/../cmd/remote/macapp/Info.plist" "$app/Contents/Info.plist"
+if [ -n "${VERSION:-}" ]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$app/Contents/Info.plist"
+fi
 install -m 755 "$bin" "$app/Contents/MacOS/remote"
 codesign --force --sign - --identifier io.github.xyt10.remote "$app"
 codesign --verify --strict "$app"

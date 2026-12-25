@@ -123,6 +123,7 @@ func Start(ctx context.Context, cfg Config) (*Node, error) {
 		cfg.Logf("mesh: public endpoint is %s", a)
 		n.kickRegister()
 	}
+	n.conn.start()
 
 	resp, err := n.register()
 	if err != nil {
