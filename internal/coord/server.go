@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -531,14 +532,14 @@ func encodeFrame(typ byte, k key.Public, payload []byte) []byte {
 
 // ---- STUN-like endpoint discovery ----
 
-func (s *Server) serveSTUN(ctx context.Context, pc *net.UDPConn) {
+// serveSTUN answers until pc is closed.
+func (s *Server) serveSTUN(pc *net.UDPConn) {
 	priv := key.NewPrivate() // throwaway signing key
 	buf := make([]byte, 1500)
-	go func() { <-ctx.Done(); pc.Close() }()
 	for {
 		n, src, err := pc.ReadFromUDPAddrPort(buf)
 		if err != nil {
-			if ctx.Err() != nil {
+			if errors.Is(err, net.ErrClosed) {
 				return
 			}
 			continue
@@ -570,7 +571,8 @@ func (s *Server) ListenAndServe(ctx context.Context, addr, certFile, keyFile str
 	s.mu.Lock()
 	s.stunPort = port
 	s.mu.Unlock()
-	go s.serveSTUN(ctx, uc)
+	defer uc.Close() // waits until the port is free
+	go s.serveSTUN(uc)
 	go s.expireLoop(ctx)
 	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() { <-ctx.Done(); srv.Close() }()
