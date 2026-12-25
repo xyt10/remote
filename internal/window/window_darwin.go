@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -255,7 +257,7 @@ func (v *view) delegate() (objc.ID, error) {
 		{Cmd: sel("webView:navigationAction:didBecomeDownload:"), Fn: becameDownload},
 		{Cmd: sel("webView:navigationResponse:didBecomeDownload:"), Fn: becameDownload},
 		{Cmd: sel("download:decideDestinationUsingResponse:suggestedFilename:completionHandler:"), Fn: func(_ id, _ cmd, d, _, name id, done uintptr) {
-			path, err := downloadPath(goStr(name))
+			path, err := downloadPath(goStr(name), slices.Collect(maps.Values(v.downloads)))
 			if err != nil {
 				v.toast("下载失败：" + err.Error())
 				callBlock(done, 0)
@@ -319,8 +321,9 @@ func jsString(s string) string {
 	return string(b)
 }
 
-// downloadPath finds a free name in the downloads folder.
-func downloadPath(name string) (string, error) {
+// downloadPath finds a free name in the downloads folder. The running
+// downloads count as well: WebKit makes the file later, and wants to find none.
+func downloadPath(name string, running []string) (string, error) {
 	name = strings.TrimLeft(strings.Map(func(r rune) rune {
 		if r == '/' || r == ':' || r < ' ' {
 			return '_'
@@ -343,6 +346,9 @@ func downloadPath(name string) (string, error) {
 		path := filepath.Join(dir, name)
 		if i > 1 {
 			path = filepath.Join(dir, fmt.Sprintf("%s %d%s", strings.TrimSuffix(name, ext), i, ext))
+		}
+		if slices.Contains(running, path) {
+			continue
 		}
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 			return path, nil
