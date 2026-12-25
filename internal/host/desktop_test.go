@@ -268,6 +268,7 @@ func TestDesktopTyping(t *testing.T) {
 			time.Sleep(30 * time.Millisecond)
 		}
 	}
+	state := []string{"before the click: " + editorState()}
 	clicks := []bool{true, false}
 	if runtime.GOOS == "darwin" {
 		clicks = nil // the editor has the focus; a click beside it hides all windows
@@ -280,7 +281,7 @@ func TestDesktopTyping(t *testing.T) {
 	}
 	cb := newClipboard()
 	cb.Write("nothing copied")
-	state := []string{"before typing: " + editorState()}
+	state = append(state, "before typing: "+editorState())
 	press(42, 35) // Shift+H
 	press(23)     // i
 	press(57)     // space

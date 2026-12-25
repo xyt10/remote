@@ -174,7 +174,7 @@ func pinWindowVisible(t *testing.T) bool {
 // Some programs are slow at taking in text, above all when just started.
 func TestDesktopTypingAgain(t *testing.T) {
 	needDesktop(t)
-	for range 5 {
+	for range 25 {
 		t.Run("", TestDesktopTyping)
 	}
 }
