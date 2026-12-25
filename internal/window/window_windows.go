@@ -187,6 +187,11 @@ func (v *view) setUp() error {
 		}
 		s.release()
 	}
+	v.web.on(viewOnNavigating, func(args *object) {
+		if u := args.str(navGetURI); !strings.HasPrefix(u, Local) {
+			args.call(navCancel, 1)
+		}
+	})
 	ready := false
 	err := v.web.on(viewOnNavigated, func(args *object) {
 		if !ready && args.int32(navSuccess) != 0 {
@@ -200,13 +205,13 @@ func (v *view) setUp() error {
 		return err
 	}
 	v.web.on(viewOnPermission, func(args *object) {
-		// Only our own pages are ever shown.
-		const clipboardRead, allow, deny = 6, 1, 2
-		state := uintptr(deny)
-		if args.int32(permGetKind) == clipboardRead {
-			state = allow
+		// Only our own pages are ever shown; they read the clipboard and
+		// talk to this program.
+		const allow = 1
+		if v.o.Logf != nil {
+			v.o.Logf("window: the page may use permission %d", args.int32(permGetKind))
 		}
-		args.call(permPut, state)
+		args.call(permPut, allow)
 	})
 	v.web.on(viewOnNewWindow, func(args *object) {
 		args.call(newPutHandled, 1)

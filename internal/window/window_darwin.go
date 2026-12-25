@@ -206,7 +206,10 @@ func (v *view) delegate() (objc.ID, error) {
 		{Cmd: sel("applicationShouldTerminateAfterLastWindowClosed:"), Fn: func(id, cmd, id) bool { return true }},
 		{Cmd: sel("applicationSupportsSecureRestorableState:"), Fn: func(id, cmd, id) bool { return true }},
 
-		{Cmd: sel("webView:didFinishNavigation:"), Fn: func(_ id, _ cmd, _, _ id) {
+		{Cmd: sel("webView:didFinishNavigation:"), Fn: func(_ id, _ cmd, web, _ id) {
+			if t := web.Send(sel("title")); goStr(t) != "" {
+				v.win.Send(sel("setTitle:"), t)
+			}
 			if !v.ready {
 				v.ready = true
 				if v.o.Ready != nil {
@@ -240,8 +243,10 @@ func (v *view) delegate() (objc.ID, error) {
 
 		// Downloads go to the downloads folder, as in a browser.
 		{Cmd: sel("webView:decidePolicyForNavigationAction:decisionHandler:"), Fn: func(_ id, _ cmd, _, action id, done uintptr) {
-			const allow, download = 1, 2
-			if has(action, "shouldPerformDownload") && objc.Send[bool](action, sel("shouldPerformDownload")) {
+			const cancel, allow, download = 0, 1, 2
+			if u := goStr(action.Send(sel("request")).Send(sel("URL")).Send(sel("absoluteString"))); !strings.HasPrefix(u, Local) && action.Send(sel("targetFrame")) != 0 {
+				callBlock(done, cancel) // without a frame it is a new window, see above
+			} else if has(action, "shouldPerformDownload") && objc.Send[bool](action, sel("shouldPerformDownload")) {
 				callBlock(done, download)
 			} else {
 				callBlock(done, allow)

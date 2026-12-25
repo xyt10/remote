@@ -37,7 +37,8 @@ func TestMain(m *testing.M) {
 		gone := make(chan struct{})
 		go func() { io.Copy(io.Discard, os.Stdin); close(gone) }()
 		err := window.Run(window.Options{URL: url, Title: "Remote test", DataDir: os.Getenv(windowEnv + "_DIR"),
-			Ready: func() { fmt.Println("ready") }, OpenURL: func(u string) { fmt.Println("open " + u) }, Close: gone})
+			Ready: func() { fmt.Println("ready") }, OpenURL: func(u string) { fmt.Println("open " + u) }, Close: gone,
+			Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }})
 		if err != nil {
 			fmt.Println("error:", err)
 			os.Exit(1)
@@ -52,6 +53,8 @@ const windowPage = `<!DOCTYPE html><meta charset=utf-8><title>Remote test page</
 <div id=b tabindex=0>Remote</div><a id=dl href="/file" download="window test ✓.txt"></a>
 <script>
 const b = document.getElementById('b');
+addEventListener('error', (e) => { b.textContent = e.message; });
+addEventListener('unhandledrejection', (e) => { b.textContent = String(e.reason); });
 const say = (k, v) => fetch('/say', { method: 'POST', body: JSON.stringify([k, v === undefined ? null : v]) });
 const attempt = async (f) => { try { return await f(); } catch (e) { return 'error: ' + e; } };
 let onclick = null, moved = 0;
@@ -61,7 +64,7 @@ addEventListener('keydown', (e) => { e.preventDefault(); say('key ' + e.code, [e
 document.addEventListener('fullscreenchange', () => setTimeout(() => say('fullscreen', [!!document.fullscreenElement, innerWidth, innerHeight, screen.width, screen.height]), 1500));
 document.addEventListener('pointerlockchange', () => say('pointerlock', !!document.pointerLockElement));
 document.addEventListener('pointerlockerror', () => say('pointerlock', 'error'));
-addEventListener('mousemove', (e) => { if (document.pointerLockElement) { moved += e.movementX; say('moved', moved); } });
+addEventListener('mousemove', (e) => { if (document.pointerLockElement) { moved += Math.abs(e.movementX); say('moved', moved); } });
 addEventListener('remote-toast', (e) => say('toast', e.detail));
 const cmds = {
   async features() {
@@ -127,7 +130,10 @@ func TestDesktopWindow(t *testing.T) {
 		mu.Lock()
 		delete(said, "done "+c)
 		mu.Unlock()
-		cmds <- c
+		select {
+		case cmds <- c:
+		case <-time.After(15 * time.Second):
+		}
 		return wait("done " + c)
 	}
 
@@ -175,8 +181,12 @@ func TestDesktopWindow(t *testing.T) {
 		Focus    bool
 		Keyboard bool
 	}
-	json.Unmarshal([]byte(do("features")), &f)
+	features := do("features")
+	json.Unmarshal([]byte(features), &f)
 	saveWindow(t, "window.jpg")
+	if features == "" {
+		t.Fatal("the page does not answer")
+	}
 	if !f.Secure || f.Video != true || f.Sound != "running" || !f.Focus {
 		t.Errorf("something is missing: %+v", f)
 	}
@@ -224,13 +234,15 @@ func TestDesktopWindow(t *testing.T) {
 	if got := wait("pointerlock"); got != "true" {
 		t.Errorf("pointer lock: %s", got)
 	} else {
-		for range 20 {
-			inj.Inject(&stream.InputEvent{Type: stream.InputMouseRel, X: 200})
+		// To and fro: on a Mac an injected movement takes the pointer along
+		// even now, and outside of the window the page would get no more.
+		for i := range 20 {
+			inj.Inject(&stream.InputEvent{Type: stream.InputMouseRel, X: int32(200 - i%2*400)})
 			time.Sleep(20 * time.Millisecond)
 		}
 		eventually(3*time.Second, func() bool { return len(get("moved")) >= 4 })
 		t.Logf("moved %s", get("moved"))
-		if len(get("moved")) < 4 { // further than the screen is wide
+		if len(get("moved")) < 4 {
 			t.Errorf("a locked pointer moved by %s", get("moved"))
 		}
 		do("unlock")

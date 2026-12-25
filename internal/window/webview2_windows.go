@@ -20,6 +20,7 @@ const (
 	focusProgram     = 0
 	viewGetSettings  = 3 // ICoreWebView2
 	viewNavigate     = 5
+	viewOnNavigating = 7
 	viewOnNavigated  = 15
 	viewOnPermission = 23
 	viewOnFailed     = 25
@@ -41,6 +42,9 @@ const (
 
 	newGetURI     = 3 // ICoreWebView2NewWindowRequestedEventArgs
 	newPutHandled = 6
+
+	navGetURI = 3 // ICoreWebView2NavigationStartingEventArgs
+	navCancel = 8
 
 	navSuccess = 3 // ICoreWebView2NavigationCompletedEventArgs
 

@@ -34,7 +34,7 @@ func init() {
 func runWindow(args []string) error {
 	fs := flag.NewFlagSet("window", flag.ExitOnError)
 	fs.Parse(args)
-	if !strings.HasPrefix(fs.Arg(0), "http://127.0.0.1:") {
+	if !strings.HasPrefix(fs.Arg(0), window.Local) {
 		return errors.New("usage: remote window http://127.0.0.1:PORT/")
 	}
 	// The program that opened the window is gone when the input ends.
