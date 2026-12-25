@@ -940,7 +940,8 @@ func (p *pictures) fetch(s *screenImage) bool {
 
 // ---- the bit rate ----
 
-// adapter lowers the bit rate while the network loses pictures, and tries
+// adapter lowers the bit rate while pictures get lost on the way or the host
+// holds them back because the network is too slow, and tries
 // more again when it has been fine for a while. Every change restarts the
 // host's encoder, so there are few.
 type adapter struct {
@@ -955,7 +956,7 @@ const leastKbps = 1500
 
 // second gets the statistics of one second and tells whether to change.
 func (a *adapter) second(st client.Stats, most int, now time.Time) bool {
-	if st.Lost+st.Skipped/4 > 0 {
+	if st.Lost > 0 {
 		a.bad, a.calm = min(a.bad+2, 8), 0
 	} else {
 		a.bad, a.calm = max(a.bad-1, 0), a.calm+1

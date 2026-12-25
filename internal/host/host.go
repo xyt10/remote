@@ -623,7 +623,13 @@ func (h *Host) sendVideo(ctx context.Context, s *session) {
 			}
 			return
 		}
+		skipping := gate.skipping
 		if send, wantKey := gate.pass(f, time.Now()); !send {
+			if !skipping {
+				// The network is too slow. The client notices by the gap,
+				// counts it as a loss and asks for fewer bits.
+				h.frameID.Add(1)
+			}
 			if wantKey {
 				s.video.RequestKeyframe()
 			}

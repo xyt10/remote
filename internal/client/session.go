@@ -394,7 +394,9 @@ func (s *Session) receive(qc *quic.Conn) {
 func (s *Session) deliver(res stream.Result) {
 	if res.Lost > 0 {
 		s.stats.addLost(res.Lost)
-		s.RequestKeyframe()
+		if len(res.Frames) == 0 || res.Frames[0].Flags&stream.FlagKeyframe == 0 {
+			s.RequestKeyframe()
+		}
 	}
 	for _, f := range res.Frames {
 		key := f.Flags&stream.FlagKeyframe != 0
