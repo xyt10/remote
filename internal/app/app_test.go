@@ -18,6 +18,7 @@ import (
 
 	"github.com/hajimehoshi/ebiten/v2"
 
+	"github.com/xyt10/remote/internal/client"
 	"github.com/xyt10/remote/internal/coord"
 	"github.com/xyt10/remote/internal/host"
 	"github.com/xyt10/remote/internal/key"
@@ -59,7 +60,7 @@ func (c *testComputer) State(context.Context) State {
 	defer c.mu.Unlock()
 	s := State{Name: "studio", Joined: c.control != "", Control: c.control}
 	if c.host != nil {
-		s.Installed, s.Running = true, true
+		s.Installed, s.Running, s.Password = true, true, c.host.Pairing().HasPassword()
 		for _, p := range c.host.PendingPINs() {
 			s.Pending = append(s.Pending, Pending{p.Name, p.PIN})
 		}
@@ -88,6 +89,7 @@ func (c *testComputer) Unpair(_ context.Context, k string) error {
 	}
 	return c.host.Unpair(pk)
 }
+func (c *testComputer) SetPassword(_ context.Context, p string) error { return c.host.SetPassword(p) }
 func (c *testComputer) Connect(ctx context.Context) (*mesh.Node, error) {
 	return mesh.Start(ctx, mesh.Config{ControlURL: c.control, AuthKey: "k", Name: "studio", StateDir: c.dir, Logf: c.t.Logf})
 }
@@ -401,6 +403,12 @@ func TestWindow(t *testing.T) {
 		realInput(t, d, inj, clip)
 	}
 	d.feed(input{x: 500, y: 20})
+	d.click("画质")
+	d.see("均衡")
+	d.picture("stream-quality")
+	d.click("流畅")
+	d.until("less bits", func() bool { return d.a.cur.used.BitrateKbps == 5000 })
+	d.feed(input{x: 500, y: 20})
 	d.click("文件")
 	d.see("项。点文件下载")
 	d.picture("files")
@@ -410,6 +418,26 @@ func TestWindow(t *testing.T) {
 	d.see("能控制这台电脑的设备")
 	d.sync(func() { d.a.u.theme = darkTheme })
 	d.picture("home-dark")
+	d.click("设置密码")
+	d.see("设置访问密码")
+	d.sync(func() { d.a.dialog.(*askDialog).value = "correct horse" })
+	d.see("•••••••••••••")
+	d.picture("password")
+	d.click("保存")
+	d.see("已设置")
+	if !h.Pairing().HasPassword() {
+		t.Error("the host has no password")
+	}
+	r := d.see("study-pc")
+	d.feed(input{x: r.x, y: r.y, menu: true})
+	d.click("改名…")
+	d.sync(func() { d.a.dialog.(*askDialog).value = "书房" })
+	d.click("保存")
+	r = d.see("书房")
+	d.feed(input{x: r.x, y: r.y, menu: true})
+	d.see("上次连接")
+	d.picture("card-menu")
+	d.key(ebiten.KeyEscape)
 	d.click("取消配对")
 	d.see("正在进行的连接会断开")
 	d.picture("ask")
@@ -583,3 +611,48 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 }
 
 func (r *recorder) clear() { r.mu.Lock(); r.events = nil; r.mu.Unlock() }
+
+func TestAdapter(t *testing.T) {
+	var a adapter
+	now := time.Unix(0, 0)
+	run := func(seconds, lost int) (changes int) {
+		for range seconds {
+			now = now.Add(time.Second)
+			if a.second(client.Stats{Lost: lost}, 20000, now) {
+				changes++
+			}
+		}
+		return changes
+	}
+	if run(100, 0) != 0 || a.kbps != 0 {
+		t.Errorf("changed without a reason: %+v", a)
+	}
+	if run(3, 1) != 1 || a.kbps != 12000 {
+		t.Errorf("trouble: %+v", a)
+	}
+	if n := run(60, 3); n < 4 || a.kbps != leastKbps {
+		t.Errorf("a lot of trouble: %d changes, %+v", n, a)
+	}
+	if run(3000, 0); a.kbps != 0 {
+		t.Errorf("all is well again: %+v", a)
+	}
+}
+
+func TestNewer(t *testing.T) {
+	for _, c := range []struct {
+		theirs, ours string
+		want         bool
+	}{{"v0.10.0", "0.9.9", true}, {"v0.2.0", "0.2.0", false}, {"v0.2.0", "v0.2.0-5-gabc", false}, {"v1.0.0", "dev", true}, {"v0.2.0", "0.3.0", false}} {
+		if newer(c.theirs, c.ours) != c.want {
+			t.Errorf("%+v", c)
+		}
+	}
+}
+
+func TestSafeName(t *testing.T) {
+	for in, want := range map[string]string{"a.txt": "a.txt", "../../etc/passwd": "passwd", `C:\x\y.exe`: "y.exe", "a:b?.txt": "a_b_.txt", "..": "下载", "": "下载"} {
+		if got := safeName(in); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+}

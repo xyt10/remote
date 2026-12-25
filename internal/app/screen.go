@@ -73,7 +73,12 @@ func luma(x, y float) float {
 func chroma(x, y float) vec2 {
 	x = clamp(x, 0, ceil(Size.x/2)-1)
 	y = clamp(y, 0, ceil(Size.y/2)-1) + Rows
-	return vec2(byteAt(2*x, y), byteAt(2*x+1, y))
+	// Both bytes are in one pixel.
+	c := imageSrc0UnsafeAt(imageSrc0Origin() + vec2(floor(x/2)+0.5, y+0.5))
+	if mod(x, 2) < 0.5 {
+		return c.rg
+	}
+	return c.ba
 }
 
 func Fragment(dst vec4, src vec2, color vec4) vec4 {

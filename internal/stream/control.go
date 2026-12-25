@@ -12,6 +12,7 @@ package stream
 
 import (
 	"crypto/hmac"
+	"crypto/pbkdf2"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -42,16 +43,18 @@ type Msg struct {
 	Features []string  `json:"features,omitempty"` // FeatureClipboard, ...
 
 	// pair_pin / pair_result
-	Proof string `json:"proof,omitempty"`
-	OK    bool   `json:"ok,omitempty"`
-	Error string `json:"error,omitempty"`
+	Proof    string `json:"proof,omitempty"`
+	Password bool   `json:"password,omitempty"` // the proof is of the host's password, not of a PIN
+	OK       bool   `json:"ok,omitempty"`
+	Error    string `json:"error,omitempty"`
 
 	// start / started
 	Video   *VideoParams `json:"video,omitempty"`
 	Audio   bool         `json:"audio,omitempty"`
-	Display int          `json:"display,omitempty"` // index into hello's Displays
+	Display int          `json:"display,omitempty"`  // index into hello's Displays
+	LockEnd bool         `json:"lock_end,omitempty"` // lock the screen when the client leaves
 
-	// clipboard
+	// clipboard; notice: details
 	Text string `json:"text,omitempty"`
 
 	// action / notice
@@ -97,9 +100,12 @@ const (
 	FeatureClipboard = "clipboard"
 	FeatureFiles     = "files"
 	FeatureLock      = "lock"
-	FeatureText      = "text"   // InputText events are typed on the host
-	FeatureSecure    = "secure" // lock screen and administrator prompts can be seen and used
-	FeatureSAS       = "sas"    // ActionSAS works
+	FeatureText      = "text"     // InputText events are typed on the host
+	FeatureSecure    = "secure"   // lock screen and administrator prompts can be seen and used
+	FeatureSAS       = "sas"      // ActionSAS works
+	FeaturePower     = "power"    // ActionSleep, ActionRestart and ActionShutdown work
+	FeaturePrivacy   = "privacy"  // ActionPrivacyOn and ActionPrivacyOff work
+	FeaturePassword  = "password" // pairs with a password, too
 )
 
 // VideoParams are the stream settings the client asks for.
@@ -151,7 +157,19 @@ const ErrTakenOver = "another client started streaming"
 const (
 	ActionLock = "lock" // lock the host's screen
 	ActionSAS  = "sas"  // press Ctrl+Alt+Del on a Windows host
+
+	ActionSleep    = "sleep"
+	ActionRestart  = "restart"
+	ActionShutdown = "shutdown"
+
+	// The host's own screen goes black and its mouse and keyboard dead,
+	// until it is switched off again or the client leaves.
+	ActionPrivacyOn  = "privacy_on"
+	ActionPrivacyOff = "privacy_off"
 )
+
+// NoticeFailed says that an action did not work; Text says why.
+const NoticeFailed = "action_failed"
 
 // WriteMsg writes a length prefixed JSON message.
 func WriteMsg(w io.Writer, m *Msg) error {
@@ -197,4 +215,19 @@ func PairProof(pin string, client, host key.Public) string {
 	m.Write(client[:])
 	m.Write(host[:])
 	return hex.EncodeToString(m.Sum(nil))
+}
+
+// PasswordProof proves knowledge of the password of a host. PasswordKey is
+// slow on purpose, and what the host keeps instead of the password.
+func PasswordProof(passwordKey string, client, host key.Public) string {
+	return PairProof("password "+passwordKey, client, host)
+}
+
+// PasswordKey derives a key from a host's password.
+func PasswordKey(password string, host key.Public) string {
+	k, err := pbkdf2.Key(sha256.New, password, append([]byte("remote-password-v1"), host[:]...), 200_000, 32)
+	if err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(k)
 }

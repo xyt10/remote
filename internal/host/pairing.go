@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xyt10/remote/internal/key"
 	"github.com/xyt10/remote/internal/stream"
@@ -59,11 +62,15 @@ type Pairing struct {
 	issued    map[key.Public][]time.Time // PINs handed out per client (last hour)
 	failures  []time.Time                // wrong PINs (last hour)
 	failTotal int
+	password  string // stream.PasswordKey, "" if there is none
 	notify    func(*PendingPIN)
 }
 
 func loadPairing(path string) (*Pairing, error) {
 	p := &Pairing{path: path, clients: map[key.Public]PairedClient{}, pending: map[key.Public]*PendingPIN{}, issued: map[key.Public][]time.Time{}}
+	if b, err := os.ReadFile(p.passwordPath()); err == nil {
+		p.password = strings.TrimSpace(string(b))
+	}
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return p, nil
@@ -138,6 +145,68 @@ func recent(ts []time.Time, now time.Time) []time.Time {
 		}
 	}
 	return out
+}
+
+func (p *Pairing) passwordPath() string {
+	return filepath.Join(filepath.Dir(p.path), "password.key")
+}
+
+// MinPassword is the shortest password a host takes, in characters.
+const MinPassword = 6
+
+// SetPassword sets what pairs a client without anybody at the host, or
+// removes it ("").
+func (p *Pairing) SetPassword(password string, host key.Public) error {
+	k := ""
+	if password != "" {
+		if utf8.RuneCountInString(password) < MinPassword {
+			return fmt.Errorf("the password needs at least %d characters", MinPassword)
+		}
+		k = stream.PasswordKey(password, host)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if k == "" {
+		if err := os.Remove(p.passwordPath()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	} else if err := os.WriteFile(p.passwordPath(), []byte(k+"\n"), 0o600); err != nil {
+		return err
+	}
+	p.password = k
+	return nil
+}
+
+// HasPassword tells whether there is one.
+func (p *Pairing) HasPassword() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.password != ""
+}
+
+// FinishPassword checks a proof of the password and pairs the client.
+func (p *Pairing) FinishPassword(k key.Public, name string, host key.Public, proof string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.password == "" {
+		return errors.New("no password is set")
+	}
+	p.failures = recent(p.failures, time.Now())
+	if p.failTotal >= maxFailuresForAll {
+		return ErrPairingLocked
+	}
+	if len(p.failures) >= maxFailuresHour {
+		return errors.New("too many wrong PINs: try again in an hour")
+	}
+	want := stream.PasswordProof(p.password, k, host)
+	if subtle.ConstantTimeCompare([]byte(want), []byte(proof)) != 1 {
+		p.failures = append(p.failures, time.Now())
+		p.failTotal++
+		return errors.New("wrong password")
+	}
+	delete(p.pending, k)
+	p.clients[k] = PairedClient{Key: k, Name: name, PairedAt: time.Now()}
+	return p.saveLocked()
 }
 
 // Start creates a PIN for client k, or keeps the one it got moments ago.

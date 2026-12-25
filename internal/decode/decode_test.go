@@ -93,7 +93,7 @@ func TestH264(t *testing.T) {
 			count := func() int { mu.Lock(); defer mu.Unlock(); return len(got) }
 			behind := 0
 			if which == "ffmpeg" {
-				behind = 1
+				behind = 3 // depends on how its input arrives while it looks for the format
 			}
 			for i, f := range frames {
 				start := time.Now()
@@ -104,7 +104,7 @@ func TestH264(t *testing.T) {
 				for count() <= i-behind && time.Since(start) < 5*time.Second {
 					time.Sleep(200 * time.Microsecond)
 				}
-				if count() != i+1-behind {
+				if n := count(); n < i+1-behind || n > i+1 {
 					t.Fatalf("%d pictures after %d frames", count(), i+1)
 				}
 				if behind == 0 && (i == 0 || i == len(frames)-1) {

@@ -55,6 +55,7 @@ type keyEvent struct {
 type forwarder struct {
 	v        *view
 	rel      bool // game mouse: movements, with the pointer locked
+	off      bool // only watch
 	captured bool // it is locked
 	hooked   bool // all keys come from the hook
 
@@ -79,7 +80,7 @@ func (f *forwarder) send(e stream.InputEvent) {
 // overBar: the mouse is on our own controls.
 func (f *forwarder) run(u *ui, box rect, overBar bool) {
 	modal := f.v.a.dialog != nil || u.popup != nil
-	active := ebiten.IsFocused() && f.v.sess != nil && f.v.streamed && !modal && f.v.a.cur == f.v
+	active := !f.off && ebiten.IsFocused() && f.v.sess != nil && f.v.streamed && !modal && f.v.a.cur == f.v
 	if !active {
 		f.release()
 		return

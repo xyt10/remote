@@ -26,6 +26,8 @@ type Computer interface {
 	InstallHost(ctx context.Context, wake bool) error
 	UninstallHost(ctx context.Context) error
 	Unpair(ctx context.Context, client string) error
+	// SetPassword sets the password that pairs without a PIN; "" removes it.
+	SetPassword(ctx context.Context, password string) error
 	// Connect joins the network to use other computers.
 	Connect(ctx context.Context) (*mesh.Node, error)
 }
@@ -40,6 +42,7 @@ type State struct {
 	Status    string // who is streaming, for people; "" if nobody
 	Pending   []Pending
 	Clients   []Paired
+	Password  bool // one is set
 }
 
 // Pending is a device that wants to pair.
@@ -58,6 +61,7 @@ type Options struct {
 	Host     string // connect to this computer at once
 	Version  string
 	FFmpeg   func() string // finds the program, "" if there is none
+	OpenURL  func(string)  // in a browser
 	Logf     func(string, ...any)
 	Close    <-chan struct{} // ends it from outside
 

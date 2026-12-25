@@ -12,7 +12,7 @@ import (
 
 // ffmpegDecoder has ffmpeg decode. It is started when the size of the
 // pictures is known, and again when it changes. It hands a picture over when
-// it gets the next one, so it is always one behind.
+// it gets the next one, so it is always one behind, sometimes two or three.
 type ffmpegDecoder struct {
 	o    Options
 	sps  SPS

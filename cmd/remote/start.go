@@ -53,7 +53,7 @@ func showApp(ctx context.Context, c *computer, connect string) error {
 	if !app.Available {
 		return errors.New("这个版本没有窗口。请用名字带 desktop 的版本，或者用命令行：remote install host 让这台电脑能被控制，remote client -browser 在浏览器里控制别的电脑")
 	}
-	return app.Run(app.Options{Computer: c, Dir: c.nf.state, Host: connect, Version: version, Logf: log.Printf, Close: ctx.Done(),
+	return app.Run(app.Options{Computer: c, Dir: c.nf.state, Host: connect, Version: version, Logf: log.Printf, Close: ctx.Done(), OpenURL: openBrowser,
 		FFmpeg: func() string {
 			if p, err := bundle.Path(bundle.FFmpeg); err == nil && p != "" {
 				return p
@@ -95,11 +95,13 @@ func (c *computer) State(ctx context.Context) app.State {
 		Status  string              `json:"status"`
 		Pending []host.PendingPIN   `json:"pending"`
 		Clients []host.PairedClient `json:"clients"`
+
+		Password bool `json:"password"`
 	}
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&h) != nil {
 		return st
 	}
-	st.Running, st.Status = true, host.StatusText(h.Status)
+	st.Running, st.Status, st.Password = true, host.StatusText(h.Status), h.Password
 	for _, p := range h.Pending {
 		st.Pending = append(st.Pending, app.Pending{Name: p.Name, PIN: p.PIN})
 	}
@@ -137,7 +139,16 @@ func (c *computer) InstallHost(ctx context.Context, wake bool) error {
 func (c *computer) UninstallHost(context.Context) error { return runUninstall([]string{"host"}) }
 
 func (c *computer) Unpair(ctx context.Context, client string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+hostAdmin+"/unpair", strings.NewReader(url.Values{"key": {client}}.Encode()))
+	return tellHost(ctx, "/unpair", url.Values{"key": {client}})
+}
+
+func (c *computer) SetPassword(ctx context.Context, password string) error {
+	return tellHost(ctx, "/password", url.Values{"password": {password}})
+}
+
+// tellHost uses the local interface of the host on this computer.
+func tellHost(ctx context.Context, path string, v url.Values) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+hostAdmin+path, strings.NewReader(v.Encode()))
 	if err != nil {
 		return err
 	}
@@ -147,11 +158,11 @@ func (c *computer) Unpair(ctx context.Context, client string) error {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
-		return fmt.Errorf("没能取消配对：%s", b)
+	if resp.StatusCode == http.StatusOK {
+		return nil
 	}
-	return nil
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
+	return errors.New(strings.TrimSpace(string(b)))
 }
 
 func (c *computer) Connect(ctx context.Context) (*mesh.Node, error) {

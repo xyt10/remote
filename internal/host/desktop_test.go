@@ -421,3 +421,60 @@ func TestDesktopPINWindow(t *testing.T) {
 		t.Fatal("the window stays open")
 	}
 }
+
+// With the monitors blacked out the stream still shows the desktop, and the
+// mouse and keyboard of the one who watches still work.
+func TestDesktopPrivacy(t *testing.T) {
+	needDesktop(t)
+	if !canPrivacy() {
+		t.Skip("not on this system")
+	}
+	end, err := startPrivacy(testLogf(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { end() }()
+	time.Sleep(1500 * time.Millisecond) // it covers the screen again and again
+	b := desktopShot(t)
+	if b == nil {
+		t.Fatal("no picture")
+	}
+	checkPicture(t, "privacy", b)
+	if runtime.GOOS == "windows" {
+		ff := desktopFFmpeg(t)
+		cfg := FFmpegConfig{Path: ff, Capture: "auto", Encoder: DetectEncoder(ff), GOP: 2 * time.Second, Logf: testLogf(t), disp: pickDisplay(listDisplays(), 0)}
+		v, err := startFFmpegVideo(cfg, stream.VideoParams{Codec: "h264", FPS: 30, BitrateKbps: 8000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames, _ := collect(t, v, 2*time.Second)
+		v.Close()
+		var all []byte
+		for _, f := range frames {
+			all = append(all, f.data...)
+		}
+		checkPicture(t, "privacy-stream", h264ToJPEG(t, ff, all))
+	}
+	inj := newInjector(InjectorOptions{Logf: testLogf(t)})
+	defer inj.Close()
+	x0, y0, w, h := pointerSpace()
+	inj.Inject(&stream.InputEvent{Type: stream.InputMouseAbs, X: 65535 / 3, Y: 65535 / 3})
+	if !eventually(2*time.Second, func() bool {
+		x, y := pointerPos()
+		return math.Abs(x-x0-w/3) <= 3 && math.Abs(y-y0-h/3) <= 3
+	}) {
+		x, y := pointerPos()
+		t.Errorf("pointer at %v,%v", x, y)
+	}
+	inj.Inject(&stream.InputEvent{Type: stream.InputKey, Code: 42, Down: true})
+	if !eventually(2*time.Second, func() bool { return keyIsDown(42) }) {
+		t.Error("shift is not down")
+	}
+	inj.Inject(&stream.InputEvent{Type: stream.InputKey, Code: 42})
+	// Off and on again, as from the menu.
+	end()
+	if end, err = startPrivacy(testLogf(t)); err != nil {
+		end = func() {}
+		t.Fatalf("the second time: %v", err)
+	}
+}

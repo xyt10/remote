@@ -37,8 +37,17 @@ func (h *Host) AdminHandler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"self": h.node.Self(), "status": h.Status(),
-			"pending": h.pairing.Pending(), "clients": h.pairing.Clients(),
+			"pending": h.pairing.Pending(), "clients": h.pairing.Clients(), "password": h.pairing.HasPassword(),
 		})
+	})
+	mux.HandleFunc("/password", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !localRequest(r) || !sameOrigin(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if err := h.SetPassword(r.FormValue("password")); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		}
 	})
 	mux.HandleFunc("/unpair", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || !localRequest(r) || !sameOrigin(r) {

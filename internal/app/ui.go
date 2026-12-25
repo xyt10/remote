@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/exp/textinput"
@@ -112,6 +113,7 @@ type input struct {
 	x, y              float64
 	pressed, released bool // left button
 	down              bool
+	menu              bool // right button pressed
 	wheel             float64
 	keys              []ebiten.Key // pressed, with repeats
 	shift, ctrl       bool         // ctrl is ⌘ on a Mac
@@ -485,6 +487,7 @@ type menuItem struct {
 	label, hint, icon string
 	checked           bool
 	line              bool // a line above
+	note              bool // cannot be chosen
 	do                func()
 }
 
@@ -523,7 +526,7 @@ func (u *ui) menu(id string, x, y, minW float64, items []menuItem) {
 		u.shadow(box, 11)
 		u.fill(box, 11, u.panel)
 		u.stroke(box.inset(.5), 10.5, 1, u.line)
-		closing := (u.in.pressed && !box.has(u.in.x, u.in.y) || u.key(ebiten.KeyEscape)) && !u.popupNew
+		closing := ((u.in.pressed || u.in.menu) && !box.has(u.in.x, u.in.y) || u.key(ebiten.KeyEscape)) && !u.popupNew
 		u.scrollArea("menu:"+id, box.inset(6), func(r rect) float64 {
 			at := r.y
 			for i, it := range items {
@@ -533,9 +536,14 @@ func (u *ui) menu(id string, x, y, minW float64, items []menuItem) {
 				}
 				row := rect{r.x, at, r.w, rowH}
 				iid := id + ":" + it.label + string(rune('0'+i%10))
-				hover, clicked := u.click(iid, row, true)
+				hover, clicked := u.click(iid, row, !it.note)
 				if hover {
 					u.fill(row, 7, alpha(u.ink, .09))
+				}
+				if it.note {
+					u.textIn(it.label, rect{row.x + 12, at, r.w, rowH}, styleSmall, u.muted)
+					at += rowH
+					continue
 				}
 				lx := row.x + 12
 				if checks {
@@ -627,6 +635,28 @@ type fieldOpts struct {
 	style       style
 	digits      int // only digits, at most this many
 	center      bool
+	secret      bool // shows dots
+}
+
+// seen is how text looks in the field.
+func (o fieldOpts) seen(s string) string {
+	if o.secret {
+		return strings.Repeat("•", utf8.RuneCountInString(s))
+	}
+	return s
+}
+
+// indexAt finds the place in s that is nearest to x.
+func (o fieldOpts) indexAt(s string, x float64) int {
+	i := indexAt(o.seen(s), x, o.style)
+	if o.secret {
+		n := i / len("•")
+		for i = 0; n > 0; n-- {
+			_, l := utf8.DecodeRuneInString(s[i:])
+			i += l
+		}
+	}
+	return i
 }
 
 // edit is a text field; it returns whether Enter was pressed in it.
@@ -651,13 +681,13 @@ func (u *ui) edit(id string, r rect, v *string, o fieldOpts) (entered bool) {
 	shown := f.in.TextForRendering()
 	x0 := inner.x - f.off
 	if o.center {
-		x0 = inner.x + (inner.w-measure(shown, o.style))/2
+		x0 = inner.x + (inner.w-measure(o.seen(shown), o.style))/2
 	}
 	if u.over(r) {
 		u.cursor = ebiten.CursorShapeText
 		if u.in.pressed {
 			u.active, u.focus = id, id
-			f.drag = indexAt(f.in.Text(), u.in.x-x0, o.style)
+			f.drag = o.indexAt(f.in.Text(), u.in.x-x0)
 			f.in.SetSelection(f.drag, f.drag)
 			f.since = u.now
 		}
@@ -672,7 +702,7 @@ func (u *ui) edit(id string, r rect, v *string, o fieldOpts) (entered bool) {
 			}
 		}
 		if u.active == id && u.in.down && !u.in.pressed {
-			a, b := f.drag, indexAt(f.in.Text(), u.in.x-x0, o.style)
+			a, b := f.drag, o.indexAt(f.in.Text(), u.in.x-x0)
 			f.in.SetSelection(min(a, b), max(a, b))
 		}
 		entered = u.typing(f, r, x0, o)
@@ -689,7 +719,7 @@ func (u *ui) edit(id string, r rect, v *string, o fieldOpts) (entered bool) {
 	u.stroke(r.inset(.75), 8.25, 1.5, line)
 	shown = f.in.TextForRendering()
 	if o.center {
-		x0 = inner.x + (inner.w-measure(shown, o.style))/2
+		x0 = inner.x + (inner.w-measure(o.seen(shown), o.style))/2
 	}
 	u.within(rect{r.x + 6, r.y, r.w - 12, r.h}, func() {
 		if shown == "" && o.placeholder != "" {
@@ -699,20 +729,20 @@ func (u *ui) edit(id string, r rect, v *string, o fieldOpts) (entered bool) {
 		caret := b
 		if n := f.in.UncommittedTextLengthInBytes(); n > 0 { // the input method is at work
 			cs, _, _ := f.in.CompositionSelection()
-			ux, uw := x0+measure(shown[:a], o.style), measure(shown[a:a+n], o.style)
+			ux, uw := x0+measure(o.seen(shown[:a]), o.style), measure(o.seen(shown[a:a+n]), o.style)
 			u.fill(rect{ux, r.y + r.h/2 + o.style.size*.62, uw, 1.5}, 0, u.link)
 			caret = a + cs
 		} else if focused && a != b {
-			sx := x0 + measure(shown[:a], o.style)
-			u.fill(rect{sx, r.y + r.h/2 - o.style.size*.7, measure(shown[a:b], o.style), o.style.size * 1.4}, 3, alpha(u.link, .3))
+			sx := x0 + measure(o.seen(shown[:a]), o.style)
+			u.fill(rect{sx, r.y + r.h/2 - o.style.size*.7, measure(o.seen(shown[a:b]), o.style), o.style.size * 1.4}, 3, alpha(u.link, .3))
 		}
-		cx := measure(shown[:min(caret, len(shown))], o.style)
+		cx := measure(o.seen(shown[:min(caret, len(shown))]), o.style)
 		if !o.center {
-			f.off = min(f.off, max(0, measure(shown, o.style)+4-inner.w))
+			f.off = min(f.off, max(0, measure(o.seen(shown), o.style)+4-inner.w))
 			f.off = min(max(f.off, cx-inner.w+2), max(cx, 0))
 			x0 = inner.x - f.off
 		}
-		u.text(shown, x0, r.y+(r.h-o.style.lineHeight())/2, o.style, u.ink)
+		u.text(o.seen(shown), x0, r.y+(r.h-o.style.lineHeight())/2, o.style, u.ink)
 		if focused && u.now.Sub(f.since)%time.Second < 550*time.Millisecond {
 			u.fill(rect{x0 + cx - .5, r.y + r.h/2 - o.style.size*.62, 1.5, o.style.size * 1.24}, 0, u.ink)
 		}
@@ -724,7 +754,7 @@ func (u *ui) edit(id string, r rect, v *string, o fieldOpts) (entered bool) {
 func (u *ui) typing(f *field, r rect, x0 float64, o fieldOpts) (entered bool) {
 	a, b := f.in.Selection()
 	text := f.in.Text()
-	caret := caretBounds(rect{x0 + measure(text[:a], o.style), r.y + r.h/2 - o.style.size*.7, 1, o.style.size * 1.4})
+	caret := caretBounds(rect{x0 + measure(o.seen(text[:a]), o.style), r.y + r.h/2 - o.style.size*.7, 1, o.style.size * 1.4})
 	handled, err := f.in.HandleInputWithBounds(caret)
 	if o.digits > 0 {
 		t := strings.Map(func(r rune) rune {
@@ -832,6 +862,7 @@ func (u *ui) readInput(scale float64) input {
 		pressed:  inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft),
 		released: inpututil.IsMouseButtonJustReleased(ebiten.MouseButtonLeft),
 		down:     ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft),
+		menu:     inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonRight),
 		shift:    ebiten.IsKeyPressed(ebiten.KeyShift),
 		ctrl:     ebiten.IsKeyPressed(ebiten.KeyControl),
 	}

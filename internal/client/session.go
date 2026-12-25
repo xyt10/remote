@@ -21,6 +21,7 @@ type Options struct {
 	Video   stream.VideoParams
 	Audio   bool
 	Display int
+	LockEnd bool // the host locks its screen when the session is over
 }
 
 // EventKind is what happened in a session.
@@ -86,7 +87,7 @@ type Session struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	closed atomic.Bool // by Close
-	pins   chan string // "" asks for a new one
+	pins   chan secret
 	inputs chan []byte
 
 	mu     sync.Mutex
@@ -104,7 +105,7 @@ func (c *Client) Open(ctx context.Context, o Options, h Handler) *Session {
 	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	s := &Session{c: c, h: h, ctx: ctx, cancel: cancel, opts: o, done: make(chan struct{}),
-		pins: make(chan string, 4), inputs: make(chan []byte, 4096)}
+		pins: make(chan secret, 4), inputs: make(chan []byte, 4096)}
 	s.keys.waiting = true
 	go func() {
 		defer close(s.done)
@@ -128,15 +129,24 @@ func (s *Session) Close() {
 }
 
 // PIN answers the host's question for the PIN it shows.
-func (s *Session) PIN(pin string) {
+func (s *Session) PIN(pin string) { s.secret(secret{pin: strings.TrimSpace(pin)}) }
+
+// NewPIN has the host show another PIN.
+func (s *Session) NewPIN() { s.secret(secret{}) }
+
+// Password pairs with the password of the host instead
+// (stream.FeaturePassword).
+func (s *Session) Password(p string) { s.secret(secret{password: p}) }
+
+// secret is a PIN or a password; neither asks for a new PIN.
+type secret struct{ pin, password string }
+
+func (s *Session) secret(x secret) {
 	select {
-	case s.pins <- strings.TrimSpace(pin):
+	case s.pins <- x:
 	default:
 	}
 }
-
-// NewPIN has the host show another PIN.
-func (s *Session) NewPIN() { s.PIN("") }
 
 // RequestKeyframe asks for a picture that needs no earlier ones.
 func (s *Session) RequestKeyframe() {
@@ -154,6 +164,9 @@ func (s *Session) Clipboard(text string) {
 
 // Action has the host do something (stream.ActionLock, ...).
 func (s *Session) Action(a string) { s.send(&stream.Msg{Type: stream.MsgAction, Action: a}) }
+
+// SetLockEnd changes Options.LockEnd.
+func (s *Session) SetLockEnd(on bool) { s.restart(func(o *Options) { o.LockEnd = on }) }
 
 // SetDisplay shows another monitor of the host.
 func (s *Session) SetDisplay(n int) { s.restart(func(o *Options) { o.Display = n }) }
@@ -178,7 +191,7 @@ func (s *Session) start() error {
 	s.mu.Lock()
 	o := s.opts
 	s.mu.Unlock()
-	return s.send(&stream.Msg{Type: stream.MsgStart, Video: &o.Video, Audio: o.Audio, Display: o.Display})
+	return s.send(&stream.Msg{Type: stream.MsgStart, Video: &o.Video, Audio: o.Audio, Display: o.Display, LockEnd: o.LockEnd})
 }
 
 // Input sends an input event. It never waits: while the network is gone the
@@ -251,19 +264,24 @@ func (s *Session) run() error {
 		s.send(&stream.Msg{Type: stream.MsgPairStart})
 		s.event(Event{Kind: EventPairNeeded})
 		for ok := false; !ok; {
-			var pin string
+			var x secret
 			select {
 			case <-ctx.Done():
 				return nil
 			case <-qc.Context().Done():
 				return errors.New(connectionLost)
-			case pin = <-s.pins:
+			case x = <-s.pins:
 			}
-			if pin == "" {
+			switch {
+			case x.password != "":
+				s.send(&stream.Msg{Type: stream.MsgPairPin, Password: true,
+					Proof: stream.PasswordProof(stream.PasswordKey(x.password, peer.Key), node.Key(), peer.Key)})
+			case x.pin != "":
+				s.send(&stream.Msg{Type: stream.MsgPairPin, Proof: stream.PairProof(x.pin, node.Key(), peer.Key)})
+			default:
 				s.send(&stream.Msg{Type: stream.MsgPairStart})
 				continue
 			}
-			s.send(&stream.Msg{Type: stream.MsgPairPin, Proof: stream.PairProof(pin, node.Key(), peer.Key)})
 			res, err := stream.ReadMsg(ctrl)
 			if err != nil {
 				return err
@@ -326,7 +344,7 @@ func (s *Session) run() error {
 		case stream.MsgClipboard:
 			s.event(Event{Kind: EventClipboard, Text: m.Text})
 		case stream.MsgNotice:
-			s.event(Event{Kind: EventNotice, Notice: m.Action})
+			s.event(Event{Kind: EventNotice, Notice: m.Action, Text: m.Text})
 		case stream.MsgError:
 			s.fail(m.Error)
 			if m.Error == stream.ErrTakenOver {

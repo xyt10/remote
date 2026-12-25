@@ -39,8 +39,14 @@ type settings struct {
 	Codec    string         `json:"codec"`
 	Audio    bool           `json:"audio"`
 	RelMouse bool           `json:"relmouse"`
+	Fixed    bool           `json:"fixed"`              // no adapting of the bit rate
+	LockEnd  bool           `json:"lockend"`            // lock the host when done
+	Privacy  bool           `json:"privacy"`            // black out the host's screen from the start
 	Displays map[string]int `json:"displays,omitempty"` // by host
 	Window   [2]int         `json:"window,omitempty"`
+
+	Titles map[string]string    `json:"titles,omitempty"` // names the user gave, by host
+	Last   map[string]time.Time `json:"last,omitempty"`   // connected, by host
 }
 
 func (s settings) video() stream.VideoParams {
@@ -91,14 +97,16 @@ type app struct {
 	toastText  string
 	toastUntil time.Time
 
-	scale   float64
-	size    image.Point
-	repaint bool
-	frames  chan struct{} // a new picture is there
-	fpsMode int
-	closing bool
-	shot    func(*ebiten.Image) // takes a picture of the next frame
-	files   uploads
+	scale    float64
+	size     image.Point
+	repaint  bool
+	frames   chan struct{} // a new picture is there
+	fpsMode  int
+	closing  bool
+	shot     func(*ebiten.Image) // takes a picture of the next frame
+	files    uploads
+	browsers map[string]*fileBrowser // by host
+	update   string                  // what is known about newer versions
 }
 
 // dialog lies over the page. draw returns false when it is done.
@@ -110,11 +118,14 @@ func Run(o Options) error {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
+	if o.OpenURL == nil {
+		o.OpenURL = func(string) {}
+	}
 	if err := loadFonts(); err != nil {
 		return err
 	}
 	a := &app{o: o, u: newUI(), posts: make(chan func(), 1024), wake: true, frames: make(chan struct{}, 1),
-		busy: map[string]string{}, errs: map[string]string{}, waking: map[string]time.Time{}, scale: 1, repaint: true,
+		busy: map[string]string{}, errs: map[string]string{}, waking: map[string]time.Time{}, browsers: map[string]*fileBrowser{}, scale: 1, repaint: true,
 		set: settings{Res: "1920x1080", FPS: "60", Bitrate: 20, Codec: "h264", Audio: true}}
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	defer a.cancel()
@@ -321,6 +332,14 @@ func (a *app) connect() {
 			wait(2*time.Second, changed)
 		}
 	}()
+}
+
+// title is what the user calls a computer.
+func (a *app) title(name string) string {
+	if t := a.set.Titles[name]; t != "" {
+		return t
+	}
+	return name
 }
 
 func sortPeers(p []peer) {

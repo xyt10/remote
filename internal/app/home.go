@@ -69,7 +69,7 @@ func (a *app) header(u *ui, r rect) {
 		}
 		for i := len(a.views) - 1; i >= 0; i-- {
 			v := a.views[i]
-			label := "回到 " + v.name
+			label := "回到 " + a.title(v.name)
 			bw := u.buttonWidth(label, buttonOpts{kind: btnPrimary, icon: "screen"})
 			x -= bw + 10
 			if _, ok := u.button("view:"+v.name, label, x, r.y, buttonOpts{kind: btnPrimary, icon: "screen"}); ok {
@@ -184,6 +184,27 @@ func (a *app) thisComputer(u *ui, x, y, w float64) float64 {
 		}
 		y += btnHeight + 10
 	} else {
+		u.text("访问密码", x, y, styleBold, u.ink)
+		y += 26
+		say, does := "没有设置。设了以后，第一次连接可以输密码，不用有人在这边看 PIN。", "设置密码"
+		if s.Password {
+			say, does = "已设置。第一次连接时输入它，就不用看 PIN。", "修改"
+		}
+		y += u.para(say, x, y, w, styleText, u.muted) + 2
+		lw, ok := u.linkText("password", does, x, y, styleText)
+		if ok {
+			a.askPassword()
+		}
+		if s.Password {
+			if _, ok := u.linkText("password.off", "删除", x+lw+18, y, styleText); ok {
+				a.setPassword("")
+			}
+		}
+		y += 24
+		if e := a.errs["password"]; e != "" {
+			y += u.para(e, x, y, w, styleText, u.bad)
+		}
+		y += 18
 		if len(s.Clients) == 0 {
 			y += u.para("第一次连接时，这里会显示配对用的 PIN。", x, y, w, styleText, u.muted) + 14
 		} else {
@@ -272,7 +293,11 @@ func (a *app) card(u *ui, r rect, p peer) {
 	since, waking := a.waking[p.Name]
 	canWake := !p.Online && len(p.Wake) > 0
 	id := "host:" + p.Name
-	hover, clicked := u.click(id, rect{r.x, r.y, r.w, r.h - 27}, p.Online || canWake && !waking)
+	more := rect{r.x + r.w - 46, r.y + r.h - 27 - 46, 34, 34}
+	overMore, menu := u.click("more:"+p.Name, more, true)
+	box := rect{r.x, r.y, r.w, r.h - 27}
+	menu = menu || u.over(box) && u.in.menu
+	hover, clicked := u.click(id, box, (p.Online || canWake && !waking) && !overMore)
 	bg, fg, fg2 := u.dark, u.onDark, u.onDarkMuted
 	say := "离线"
 	switch {
@@ -319,14 +344,69 @@ func (a *app) card(u *ui, r rect, p peer) {
 		sx += 24
 	}
 	u.textIn(say, rect{sx, ty, g.w - (sx - g.x), styleText.lineHeight()}, styleText, fg2)
-	bigName(u, p.Name, g.x, ty-4, g.w, fg)
-	if clicked {
+	bigName(u, a.title(p.Name), g.x, ty-4, g.w, fg)
+	if overMore {
+		u.fill(more, 8, alpha(fg, .14))
+	}
+	u.icon("more", more.inset(5), fg)
+	u.ring("more:"+p.Name, more, 8)
+	if menu {
+		a.cardMenu(p, canWake && !waking)
+	} else if clicked {
 		if p.Online {
 			a.open(p.Node)
 		} else {
 			a.wakePeer(p)
 		}
 	}
+}
+
+func (a *app) cardMenu(p peer, canWake bool) {
+	var items []menuItem
+	if p.Online {
+		items = append(items,
+			menuItem{label: "连接", icon: "screen", do: func() { a.open(p.Node) }},
+			menuItem{label: "只看不控", do: func() {
+				a.open(p.Node)
+				a.cur.input.off = true
+			}},
+			menuItem{label: "传文件", do: func() { a.browse(hostRef{p.Key.String(), p.Name}) }})
+	}
+	if canWake {
+		items = append(items, menuItem{label: "开机或唤醒", do: func() { a.wakePeer(p) }})
+	}
+	items = append(items, menuItem{label: "改名…", line: len(items) > 0, do: func() {
+		a.dialog = &askDialog{title: "给 " + p.Name + " 起个名字", text: "只在这台电脑上这样显示。留空就用它原来的名字。", ok: "保存", input: true, value: a.set.Titles[p.Name],
+			with: func(s string) {
+				if a.set.Titles == nil {
+					a.set.Titles = map[string]string{}
+				}
+				if s = strings.TrimSpace(s); s == "" {
+					delete(a.set.Titles, p.Name)
+				} else {
+					a.set.Titles[p.Name] = s
+				}
+				a.saveSettings()
+			}}
+	}})
+	last := "还没有连接过"
+	if t := a.set.Last[p.Name]; !t.IsZero() {
+		last = "上次连接：" + t.Local().Format("2006-01-02 15:04")
+	}
+	items = append(items, menuItem{label: last, line: true, note: true})
+	a.u.menu("more:"+p.Name, a.u.in.x, a.u.in.y+6, 180, items)
+}
+
+func (a *app) askPassword() {
+	a.dialog = &askDialog{title: "设置访问密码", text: "至少 6 个字。知道它的人，加入你的网络以后就能控制这台电脑，请用难猜的。已经配对的设备不受影响。", ok: "保存", input: true, secret: true, least: 6,
+		with: a.setPassword}
+}
+
+func (a *app) setPassword(p string) {
+	a.do("password", "正在保存…", func() error {
+		defer a.lookAtComputer()
+		return a.o.Computer.SetPassword(a.ctx, p)
+	}, nil)
 }
 
 func (a *app) changeNetwork() {

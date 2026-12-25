@@ -22,15 +22,21 @@ type uploads struct {
 	running bool
 }
 
-type upload struct{ host, name, dir, path string }
+type upload struct {
+	to        hostRef
+	dir, path string
+}
 
-func (a *app) upload(v *view, dir string, paths []string) {
+// hostRef names another computer.
+type hostRef struct{ key, name string }
+
+func (a *app) upload(to hostRef, dir string, paths []string) {
 	for _, p := range paths {
 		if st, err := os.Stat(p); err != nil || st.IsDir() {
 			a.toast(filepath.Base(p)+" 是文件夹，请先压缩成一个文件再传", 4*time.Second)
 			continue
 		}
-		a.files.queue = append(a.files.queue, upload{v.key, v.name, dir, p})
+		a.files.queue = append(a.files.queue, upload{to, dir, p})
 	}
 	a.nextUpload()
 }
@@ -52,8 +58,8 @@ func (a *app) nextUpload() {
 				a.fileNews("上传 "+base+" 失败："+err.Error(), 6*time.Second)
 			default:
 				a.fileNews("已上传到主机："+res.Path, 4*time.Second)
-				if v := a.viewOf(up.name); v != nil && v.files != nil && v.files.cur != nil {
-					v.files.load(v.files.cur.Path, "")
+				if b := a.browsers[up.to.name]; b != nil && b.cur != nil {
+					b.load(b.cur.Path, "")
 				}
 			}
 			a.nextUpload()
@@ -71,7 +77,7 @@ func (a *app) put(up upload, base string) (*stream.Msg, error) {
 	if err != nil {
 		return nil, err
 	}
-	return a.cl.Put(a.ctx, up.host, up.dir, base, st.Size(), &progress{a: a, r: f, size: st.Size(), say: "上传 " + base})
+	return a.cl.Put(a.ctx, up.to.key, up.dir, base, st.Size(), &progress{a: a, r: f, size: st.Size(), say: "上传 " + base})
 }
 
 // progress reports how far a copy has come.
@@ -105,7 +111,7 @@ func (a *app) fileNews(s string, d time.Duration) {
 }
 
 // dropped takes files that were dropped on the window.
-func (a *app) dropped(name, dir string, allowed bool) {
+func (a *app) dropped(to hostRef, allowed bool) {
 	files := ebiten.DroppedFiles()
 	if files == nil {
 		return
@@ -117,36 +123,41 @@ func (a *app) dropped(name, dir string, allowed bool) {
 			paths = append(paths, p.AbsPath())
 		}
 	}
-	v := a.viewOf(name)
-	if len(paths) == 0 || v == nil {
+	if len(paths) == 0 {
 		return
 	}
 	if !allowed {
 		a.toast("这台主机不能收文件", 3*time.Second)
 		return
 	}
+	dir := ""
 	if b, ok := a.dialog.(*fileBrowser); ok {
 		dir = b.dir()
 	}
-	a.upload(v, dir, paths)
+	a.upload(to, dir, paths)
 }
 
 // fileBrowser shows the files of a host.
 type fileBrowser struct {
-	v      *view
+	a      *app
+	host   hostRef
 	cur    *stream.Msg
 	status string
 	seq    int
 }
 
-func (v *view) browse() {
-	v.input.release()
-	if v.files == nil {
-		v.files = &fileBrowser{v: v}
+func (a *app) browse(h hostRef) {
+	if a.cur != nil {
+		a.cur.input.release()
 	}
-	v.a.dialog = v.files
-	if v.files.cur == nil {
-		v.files.load("", "")
+	b := a.browsers[h.name]
+	if b == nil || b.host != h {
+		b = &fileBrowser{a: a, host: h}
+		a.browsers[h.name] = b
+	}
+	a.dialog = b
+	if b.cur == nil {
+		b.load("", "")
 	}
 }
 
@@ -166,9 +177,9 @@ func (b *fileBrowser) load(path, name string) {
 	b.seq++
 	seq := b.seq
 	b.status = "正在读取…"
-	a := b.v.a
+	a := b.a
 	go func() {
-		res, err := a.cl.List(a.ctx, b.v.key, path, name)
+		res, err := a.cl.List(a.ctx, b.host.key, path, name)
 		a.post(func() {
 			if seq != b.seq {
 				return
@@ -187,7 +198,7 @@ func (b *fileBrowser) load(path, name string) {
 }
 
 func (b *fileBrowser) download(e stream.FileEntry) {
-	a, path, host := b.v.a, b.cur.Path, b.v.key
+	a, path, host := b.a, b.cur.Path, b.host.key
 	b.status = "正在下载 " + e.Name + "…"
 	go func() {
 		dir := downloadsDir()
@@ -266,12 +277,12 @@ func sizeText(n int64) string {
 }
 
 func (b *fileBrowser) draw(a *app, u *ui) bool {
-	a.dropped(b.v.name, "", true)
+	a.dropped(b.host, true)
 	r := panel(u, 780, 620)
 	x, w := r.x+24, r.w-48
 	y := r.y + 20
 	open := true
-	u.textIn(b.v.name+" 上的文件", rect{x, y, w - 200, btnHeight}, styleH3, u.ink)
+	u.textIn(a.title(b.host.name)+" 上的文件", rect{x, y, w - 200, btnHeight}, styleH3, u.ink)
 	cw := u.buttonWidth("关闭", buttonOpts{})
 	if _, ok := u.button("files.close", "关闭", x+w-cw, y, buttonOpts{}); ok || u.key(ebiten.KeyEscape) {
 		open = false
@@ -285,7 +296,7 @@ func (b *fileBrowser) draw(a *app, u *ui) bool {
 				if err != nil {
 					b.status = "打不开选择文件的窗口，请把文件拖进来：" + err.Error()
 				} else if len(paths) > 0 {
-					a.upload(b.v, dir, paths)
+					a.upload(b.host, dir, paths)
 				}
 			})
 		}()

@@ -3,12 +3,20 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"image/color"
+	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/hajimehoshi/ebiten/v2"
+
+	"github.com/xyt10/remote/internal/stream"
 )
 
 type nrgba = color.NRGBA
@@ -27,6 +35,8 @@ func panel(u *ui, w, h float64) rect {
 type askDialog struct {
 	title, text, ok string
 	cancel, input   bool
+	secret          bool // hide what is typed
+	least           int  // characters
 	value           string
 	do              func()
 	with            func(string)
@@ -60,15 +70,17 @@ func (d *askDialog) draw(a *app, u *ui) bool {
 	}
 	done := false
 	if d.input {
-		done = u.edit("ask.input", rect{x, y + 12, tw, 42}, &d.value, fieldOpts{})
+		done = u.edit("ask.input", rect{x, y + 12, tw, 42}, &d.value, fieldOpts{secret: d.secret})
 		y += 54
 	}
 	y = r.y + r.h - 26 - btnHeight + 2
 	bw := u.buttonWidth(d.ok, buttonOpts{kind: btnPrimary})
 	bx := r.x + r.w - 28 - bw
-	if _, ok := u.button("ask.ok", d.ok, bx, y, buttonOpts{kind: btnPrimary}); ok {
+	short := utf8.RuneCountInString(strings.TrimSpace(d.value)) < d.least
+	if _, ok := u.button("ask.ok", d.ok, bx, y, buttonOpts{kind: btnPrimary, disabled: short}); ok {
 		done = true
 	}
+	done = done && !short
 	quit := u.key(ebiten.KeyEscape)
 	if d.cancel || d.input {
 		cw := u.buttonWidth("取消", buttonOpts{})
@@ -85,20 +97,25 @@ func (d *askDialog) draw(a *app, u *ui) bool {
 	return !done && !quit
 }
 
-// pinDialog asks for the PIN on the host's screen.
+// pinDialog asks for the PIN on the host's screen, or for its password.
 type pinDialog struct {
-	v       *view
-	pin     string
-	err     string
-	info    bool // err is no error
-	waiting bool
-	started bool
+	v        *view
+	password bool
+	pin      string // or the password
+	err      string
+	info     bool // err is no error
+	waiting  bool
+	started  bool
 }
 
 func (d *pinDialog) draw(a *app, u *ui) bool {
-	const text = "那台电脑上会弹出 4 位数字，在它的 Remote 窗口里也能看到。只有第一次连接要输入。"
+	name := a.title(d.v.name)
+	head, text, other := "输入 "+name+" 屏幕上的 PIN", "那台电脑上会弹出 4 位数字，在它的 Remote 窗口里也能看到。只有第一次连接要输入。", "改用访问密码"
+	if d.password {
+		head, text, other = "输入 "+name+" 的访问密码", "在那台电脑的 Remote 窗口里设置的密码。只有第一次连接要输入。", "改用 PIN"
+	}
 	tw := min(460, u.w-32) - 56
-	title := wrap("输入 "+d.v.name+" 屏幕上的 PIN", tw, styleH3)
+	title := wrap(head, tw, styleH3)
 	body := wrap(text, tw, styleText)
 	h := 26 + float64(len(title))*styleH3.lineHeight() + 8 + float64(len(body))*styleText.lineHeight() + 16 + 64 + 60 + btnHeight + 24
 	r := panel(u, 460, h)
@@ -107,12 +124,17 @@ func (d *pinDialog) draw(a *app, u *ui) bool {
 		u.focus = "pin"
 	}
 	x, y := r.x+28, r.y+26
-	y += u.para("输入 "+d.v.name+" 屏幕上的 PIN", x, y, tw, styleH3, u.ink) + 8
+	y += u.para(head, x, y, tw, styleH3, u.ink) + 8
 	y += u.para(text, x, y, tw, styleText, u.muted) + 16
-	old := d.pin
-	enter := u.edit("pin", rect{x, y, tw, 64}, &d.pin, fieldOpts{digits: 4, center: true, style: style{size: 34, weight: 650, stretch: 112, spacing: .3}})
+	old, enter := d.pin, false
+	if d.password {
+		enter = u.edit("pin", rect{x, y + 10, tw, 42}, &d.pin, fieldOpts{secret: true})
+	} else {
+		enter = u.edit("pin", rect{x, y, tw, 64}, &d.pin, fieldOpts{digits: 4, center: true, style: style{size: 34, weight: 650, stretch: 112, spacing: .3}})
+	}
+	full := d.password && d.pin != "" || len(d.pin) == 4
 	if d.pin != old {
-		enter = enter || len(d.pin) == 4
+		enter = enter || !d.password && full
 		if d.pin != "" {
 			d.err = ""
 		}
@@ -124,17 +146,26 @@ func (d *pinDialog) draw(a *app, u *ui) bool {
 	}
 	u.para(d.err, x, y, tw, styleSmall, col)
 	y = r.y + r.h - 24 - btnHeight
-	if _, ok := u.linkText("pin.new", "换一个 PIN", x, y+8, styleText); ok {
+	if d.password || d.v.features[stream.FeaturePassword] {
+		if _, ok := u.linkText("pin.other", other, x, y+8, styleText); ok {
+			d.password, d.pin, d.err = !d.password, "", ""
+			u.focus = "pin"
+		}
+	} else if _, ok := u.linkText("pin.new", "换一个 PIN", x, y+8, styleText); ok {
 		d.v.newPIN()
 		d.err, d.info = "新的 PIN 已显示在主机屏幕上。30 秒内重复请求，看到的是同一个。", true
 		u.focus = "pin"
 	}
 	bw := u.buttonWidth("配对", buttonOpts{kind: btnPrimary})
 	bx := r.x + r.w - 28 - bw
-	_, ok := u.button("pin.ok", "配对", bx, y, buttonOpts{kind: btnPrimary, disabled: len(d.pin) != 4 || d.waiting})
-	if (ok || enter) && len(d.pin) == 4 && !d.waiting {
+	_, ok := u.button("pin.ok", "配对", bx, y, buttonOpts{kind: btnPrimary, disabled: !full || d.waiting})
+	if (ok || enter) && full && !d.waiting {
 		d.waiting, d.err, d.info = true, "", false
-		d.v.sendPIN(d.pin)
+		if s := d.v.sess; s != nil && d.password {
+			s.Password(d.pin)
+		} else if s != nil {
+			s.PIN(d.pin)
+		}
 	}
 	cw := u.buttonWidth("取消", buttonOpts{})
 	_, quit := u.button("pin.cancel", "取消", bx-10-cw, y, buttonOpts{})
@@ -181,7 +212,7 @@ func (d *settingsDialog) draw(a *app, u *ui) bool {
 		field("fps", "帧率", x+half+22, y, &a.set.FPS, frameRates)
 		y += 82
 		field("codec", "编码", x, y, &a.set.Codec, codecs)
-		label := "码率"
+		label := "最高码率"
 		u.text(label, x+half+22, y, styleSmall, u.muted)
 		val := strconv.Itoa(a.set.Bitrate) + " Mbps"
 		u.text(val, x+w-measure(val, styleSmall), y, styleSmall, u.ink)
@@ -189,7 +220,17 @@ func (d *settingsDialog) draw(a *app, u *ui) bool {
 		y += 86
 		ch, _ := u.check("audio", "播放主机的声音", x, y, half, &a.set.Audio)
 		u.check("relmouse", "游戏鼠标（锁定指针）", x+half+22, y, half, &a.set.RelMouse)
+		y += ch + 14
+		adapt := !a.set.Fixed
+		ch, _ = u.check("adapt", "网络不好时自动降低码率", x, y, half, &adapt)
+		a.set.Fixed = !adapt
 		y += ch + 30
+
+		u.text("对方的电脑", x, y, styleBold, u.ink)
+		y += 30
+		ch, _ = u.check("lockend", "断开后锁定它的屏幕", x, y, half, &a.set.LockEnd)
+		c2, _ := u.check("privacy", "连接后让它的显示器变黑（隐私屏，Windows 和 Mac）", x+half+22, y, half, &a.set.Privacy)
+		y += max(ch, c2) + 30
 
 		u.text("连接后的快捷键", x, y, styleBold, u.ink)
 		y += 28
@@ -212,13 +253,64 @@ func (d *settingsDialog) draw(a *app, u *ui) bool {
 			a.changeNetwork()
 		}
 		y += 40
-		u.text("Remote "+strings.TrimPrefix(a.o.Version, "v"), x, y, styleSmall, u.muted)
+		tw = u.text("Remote "+strings.TrimPrefix(a.o.Version, "v")+"  ", x, y, styleSmall, u.muted)
+		if a.update != "" {
+			tw += u.text(a.update+"  ", x+tw, y, styleSmall, u.muted)
+			if strings.HasPrefix(a.update, "有新版本") {
+				if _, ok := u.linkText("download", "打开下载页", x+tw, y, styleSmall); ok {
+					a.o.OpenURL(releasesPage)
+				}
+			}
+		} else if _, ok := u.linkText("update", "检查更新", x+tw, y, styleSmall); ok {
+			a.checkUpdate()
+		}
 		return y + 30 - c.y
 	})
 	if fmt.Sprint(before) != fmt.Sprint(a.set) {
 		a.settingsChanged()
 	}
 	return open
+}
+
+const releasesPage = "https://github.com/xyt10/remote/releases/latest"
+
+// checkUpdate asks GitHub for the newest version; only when told to.
+func (a *app) checkUpdate() {
+	a.update = "正在检查…"
+	go func() {
+		say := ""
+		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/xyt10/remote/releases/latest", nil)
+		req.Header.Set("Accept", "application/vnd.github+json")
+		var rel struct {
+			Tag string `json:"tag_name"`
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			err = json.NewDecoder(resp.Body).Decode(&rel)
+			resp.Body.Close()
+		}
+		switch {
+		case err != nil || rel.Tag == "":
+			say = "没能检查更新，请稍后再试"
+		case newer(rel.Tag, a.o.Version):
+			say = "有新版本 " + strings.TrimPrefix(rel.Tag, "v")
+		default:
+			say = "已经是最新版"
+		}
+		a.post(func() { a.update = say })
+	}()
+}
+
+// newer compares versions such as v0.10.2; ours may be a development build.
+func newer(theirs, ours string) bool {
+	num := func(s string) (n [3]int) {
+		fmt.Sscanf(strings.TrimPrefix(s, "v"), "%d.%d.%d", &n[0], &n[1], &n[2])
+		return n
+	}
+	t, o := num(theirs), num(ours)
+	return slices.Compare(t[:], o[:]) > 0
 }
 
 // settingsChanged keeps the settings and has the open streams use them.

@@ -24,6 +24,8 @@
 	<string>把这台 Mac 播放的声音传给正在远程控制它的设备。</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>把这台 Mac 播放的声音传给正在远程控制它的设备。</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>让正在远程控制这台 Mac 的设备重新启动或关闭它。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>和你的其他设备直接连接。</string>
 </dict>

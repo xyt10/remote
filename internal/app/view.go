@@ -4,7 +4,10 @@ package app
 
 import (
 	"fmt"
+	"image/png"
 	"math"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -49,7 +52,9 @@ type view struct {
 	input   forwarder
 	barTill time.Time
 	barAt   float64 // 0 hidden, 1 shown
-	files   *fileBrowser
+	lockEnd bool
+	private bool // the host's screen is black
+	adapt   adapter
 
 	clipSent string
 	clipSeq  uint64
@@ -97,7 +102,7 @@ func (a *app) show(v *view) {
 		return
 	}
 	v.barTill = time.Now().Add(3 * time.Second)
-	ebiten.SetWindowTitle(v.name + " - Remote")
+	ebiten.SetWindowTitle(a.title(v.name) + " - Remote")
 }
 
 // quit ends a view.
@@ -131,8 +136,8 @@ func (v *view) close() {
 // connect starts a session.
 func (v *view) connect() {
 	v.lastErr, v.notice, v.streamed, v.retryAt = "", "", false, time.Time{}
-	v.status = "正在连接 " + v.name + "…"
-	v.used = v.a.set.video()
+	v.status = "正在连接 " + v.a.title(v.name) + "…"
+	v.used, v.lockEnd = v.want(), v.a.set.LockEnd
 	v.pic.start(v)
 	if v.a.set.Audio {
 		v.sound = newPlayer(v.a.o.Logf)
@@ -140,7 +145,7 @@ func (v *view) connect() {
 	sound := v.sound
 	var s *client.Session
 	ready := make(chan struct{})
-	s = v.a.cl.Open(v.a.ctx, client.Options{Host: v.key, Video: v.used, Audio: v.a.set.Audio, Display: v.display}, client.Handler{
+	s = v.a.cl.Open(v.a.ctx, client.Options{Host: v.key, Video: v.used, Audio: v.a.set.Audio, Display: v.display, LockEnd: v.a.set.LockEnd}, client.Handler{
 		Event: func(e client.Event) {
 			<-ready
 			v.a.post(func() {
@@ -164,6 +169,22 @@ func (v *view) connect() {
 	}()
 }
 
+// want is how the stream should be now.
+func (v *view) want() stream.VideoParams {
+	p := v.a.set.video()
+	if k := v.adapt.kbps; k > 0 && !v.a.set.Fixed {
+		p.BitrateKbps = min(p.BitrateKbps, k)
+	}
+	return p
+}
+
+func (v *view) apply() {
+	if now := v.want(); now != v.used && v.sess != nil {
+		v.used = now
+		v.sess.SetVideo(now)
+	}
+}
+
 func (v *view) event(e client.Event) {
 	switch e.Kind {
 	case client.EventHello:
@@ -179,7 +200,7 @@ func (v *view) event(e client.Event) {
 		}
 		v.clipSent, v.clipSeq = "", 0
 	case client.EventPairNeeded:
-		v.a.dialog = &pinDialog{v: v}
+		v.a.dialog = &pinDialog{v: v, password: v.features[stream.FeaturePassword]}
 	case client.EventPairFailed:
 		if d, ok := v.a.dialog.(*pinDialog); ok && d.v == v {
 			d.failed(explain(e.Error))
@@ -189,12 +210,27 @@ func (v *view) event(e client.Event) {
 		v.status = "配对成功，正在启动串流…"
 	case client.EventStarted:
 		v.status = "等待画面…"
+		if v.a.set.Last == nil {
+			v.a.set.Last = map[string]time.Time{}
+		}
+		v.a.set.Last[v.name] = time.Now()
+		v.a.saveSettings()
+		if (v.private || v.a.set.Privacy) && v.features[stream.FeaturePrivacy] {
+			v.setPrivacy(true)
+		}
 	case client.EventStats:
 		v.stats = e.Stats
 		v.fps, v.shown = v.shown, 0
+		if v.streamed && v.adapt.second(v.stats, v.a.set.Bitrate*1000, time.Now()) {
+			v.apply()
+		}
 	case client.EventClipboard:
 		v.gotClipboard(e.Text)
 	case client.EventNotice:
+		if e.Notice == stream.NoticeFailed {
+			v.a.toast("没有做成："+explain(e.Text), 6*time.Second)
+			break
+		}
 		v.setNotice(e.Notice)
 	case client.EventError:
 		v.lastErr = e.Error
@@ -205,12 +241,6 @@ func (v *view) event(e client.Event) {
 func (v *view) closePIN() {
 	if d, ok := v.a.dialog.(*pinDialog); ok && d.v == v {
 		v.a.dialog = nil
-	}
-}
-
-func (v *view) sendPIN(pin string) {
-	if v.sess != nil {
-		v.sess.PIN(pin)
 	}
 }
 
@@ -247,7 +277,7 @@ func (v *view) ended() {
 	if reason == "" {
 		reason = "connection to host lost"
 	}
-	v.a.dialog = &askDialog{title: "和 " + v.name + " 的连接结束了", text: explain(reason), ok: "知道了"}
+	v.a.dialog = &askDialog{title: "和 " + v.a.title(v.name) + " 的连接结束了", text: explain(reason), ok: "知道了"}
 }
 
 // setNotice says why the picture stands still.
@@ -272,10 +302,12 @@ func (v *view) draw(u *ui, overlay bool) {
 	}
 	if !v.settingsAt.IsZero() && u.now.Sub(v.settingsAt) > 600*time.Millisecond {
 		v.settingsAt = time.Time{}
-		if now := v.a.set.video(); now != v.used && v.sess != nil {
-			v.used = now
-			v.sess.SetVideo(now)
+		v.adapt = adapter{}
+		if v.sess != nil && v.lockEnd != v.a.set.LockEnd {
+			v.lockEnd = v.a.set.LockEnd
+			v.sess.SetLockEnd(v.lockEnd)
 		}
+		v.apply()
 	}
 	if v.pic.fetch(&v.screen) {
 		v.shown++
@@ -305,8 +337,10 @@ func (v *view) draw(u *ui, overlay bool) {
 	busy := overlay || bar.has(u.in.x, u.in.y) || u.popup != nil || v.a.dialog != nil
 	v.input.run(u, box, busy)
 	v.syncClipboard(u.now)
-	v.a.dropped(v.name, "", v.features[stream.FeatureFiles])
+	v.a.dropped(v.ref(), v.features[stream.FeatureFiles])
 }
+
+func (v *view) ref() hostRef { return hostRef{v.key, v.name} }
 
 func fit(all rect, w, h int) rect {
 	if w <= 0 || h <= 0 {
@@ -370,12 +404,14 @@ func (v *view) bar(u *ui, overlay bool) rect {
 	add(true, item{id: "bar.home", icon: "home", quiet: true, do: func(float64) { v.a.show(nil) }})
 	add(len(v.displays) > 1, item{id: "bar.display", label: v.displayName(), icon: "screen", do: v.displayMenu})
 	add(v.sess != nil && v.pictured, item{id: "bar.keys", label: "操作", icon: "keys", do: v.keysMenu})
-	add(v.features[stream.FeatureFiles], item{id: "bar.files", label: "文件", icon: "folder", do: func(float64) { v.browse() }})
+	add(v.features[stream.FeatureFiles], item{id: "bar.files", label: "文件", icon: "folder", do: func(float64) { v.a.browse(v.ref()) }})
 	mouse := "普通鼠标"
-	if v.input.rel {
+	if v.input.off {
+		mouse = "只看不控"
+	} else if v.input.rel {
 		mouse = "游戏鼠标"
 	}
-	add(true, item{id: "bar.mouse", label: mouse, icon: "mouse", on: v.input.rel, do: func(float64) { v.toggleMouse() }})
+	add(true, item{id: "bar.mouse", label: mouse, icon: "mouse", on: v.input.rel || v.input.off, do: v.mouseMenu})
 	add(true, item{id: "bar.stats", label: "统计", icon: "stats", on: v.show, do: func(float64) { v.show = !v.show }})
 	add(true, item{id: "bar.set", label: "画质", icon: "gear", do: v.qualityMenu})
 	add(true, item{id: "bar.full", label: "全屏", icon: "full", on: ebiten.IsFullscreen(), do: func(float64) { v.toggleFull() }})
@@ -384,8 +420,9 @@ func (v *view) bar(u *ui, overlay bool) rect {
 	old := u.theme
 	u.theme = barTheme
 	defer func() { u.theme = old }()
+	name := v.a.title(v.name)
 	width := func(labels bool) float64 {
-		w := 10 + min(measure(v.name, styleBold), 180) + 24
+		w := 10 + min(measure(name, styleBold), 180) + 24
 		for _, it := range items {
 			w += 36
 			if labels && it.label != "" {
@@ -400,8 +437,8 @@ func (v *view) bar(u *ui, overlay bool) rect {
 	u.shadow(r, 13)
 	u.fill(rect{r.x, r.y - 14, r.w, r.h + 14}, 13, u.panel)
 	x := r.x + 5
-	nw := min(measure(v.name, styleBold), 180)
-	u.textIn(v.name, rect{x + 11, r.y, nw + 1, r.h}, styleBold, u.onDark)
+	nw := min(measure(name, styleBold), 180)
+	u.textIn(name, rect{x + 11, r.y, nw + 1, r.h}, styleBold, u.onDark)
 	x += nw + 24
 	for _, it := range items {
 		bw := 36.0
@@ -470,22 +507,45 @@ func (v *view) setDisplay(n int) {
 	v.sess.SetDisplay(n)
 }
 
+// presets for the picture.
+var presets = []struct {
+	label, hint, res, fps string
+	bitrate               int
+}{
+	{"流畅", "网络慢时用，720p", "1280x720", "60", 5},
+	{"均衡", "1080p，60 帧", "1920x1080", "60", 20},
+	{"清晰", "看文字、改图，原始分辨率", "0x0", "60", 50},
+	{"游戏", "1080p，120 帧", "1920x1080", "120", 40},
+}
+
 func (v *view) qualityMenu(x float64) {
 	set := &v.a.set
 	var items []menuItem
-	for i, c := range resolutions {
-		items = append(items, menuItem{label: c.label, checked: set.Res == c.value, line: i == 0 && len(items) > 0,
-			do: func() { set.Res = c.value; v.a.settingsChanged() }})
+	for _, p := range presets {
+		items = append(items, menuItem{label: p.label, hint: p.hint, checked: set.Res == p.res && set.FPS == p.fps && set.Bitrate == p.bitrate,
+			do: func() { set.Res, set.FPS, set.Bitrate = p.res, p.fps, p.bitrate; v.a.settingsChanged() }})
 	}
-	for i, c := range frameRates {
-		items = append(items, menuItem{label: c.label, checked: set.FPS == c.value, line: i == 0,
-			do: func() { set.FPS = c.value; v.a.settingsChanged() }})
+	items = append(items,
+		menuItem{label: "网络不好时自动降低码率", checked: !set.Fixed, line: true, do: func() { set.Fixed = !set.Fixed; v.a.settingsChanged() }},
+		menuItem{label: "全部设置…", line: true, do: func() { v.input.release(); v.a.dialog = &settingsDialog{} }})
+	v.a.u.menu("bar.set", x, 50, 280, items)
+}
+
+func (v *view) mouseMenu(x float64) {
+	set := func(rel, off bool) func() {
+		return func() {
+			v.input.release()
+			v.input.rel, v.input.off = rel, off
+			if rel {
+				v.a.toast("点一下画面，锁定指针", 2500*time.Millisecond)
+			}
+		}
 	}
-	for i, m := range []int{5, 10, 20, 40, 80} {
-		items = append(items, menuItem{label: strconv.Itoa(m) + " Mbps", checked: set.Bitrate == m, line: i == 0,
-			do: func() { set.Bitrate = m; v.a.settingsChanged() }})
-	}
-	v.a.u.menu("bar.set", x, 50, 200, items)
+	v.a.u.menu("bar.mouse", x, 50, 260, []menuItem{
+		{label: "普通鼠标", hint: "办公", checked: !v.input.rel && !v.input.off, do: set(false, false)},
+		{label: "游戏鼠标", hint: "锁定指针", checked: v.input.rel && !v.input.off, do: set(true, false)},
+		{label: "只看不控", hint: "不发键盘和鼠标", checked: v.input.off, do: set(false, true)},
+	})
 }
 
 func (v *view) toggleMouse() {
@@ -587,8 +647,66 @@ func (v *view) keysMenu(x float64) {
 	}
 	if v.features[stream.FeatureLock] {
 		items = append(items, menuItem{label: "锁定主机屏幕", line: line, do: v.lock})
+		line = false
+	}
+	if v.features[stream.FeaturePrivacy] {
+		items = append(items, menuItem{label: "隐私屏：对方的显示器变黑", checked: v.private, line: line, do: func() { v.setPrivacy(!v.private) }})
+	}
+	items = append(items, menuItem{label: "保存截图", line: true, do: v.saveShot})
+	if v.features[stream.FeaturePower] {
+		ask := func(what, text, act string) func() {
+			return func() {
+				v.input.release()
+				v.a.dialog = &askDialog{title: "让 " + v.a.title(v.name) + " " + what + "？", text: text, ok: what, cancel: true, do: func() { v.action(act) }}
+			}
+		}
+		wake := "它现在不支持远程唤醒，之后要到那台电脑跟前才能打开。"
+		if p := v.a.peer(v.name); p != nil && len(p.Wake) > 0 {
+			wake = "之后可以在主页点它的显示器来唤醒。"
+		}
+		items = append(items,
+			menuItem{label: "睡眠", line: true, do: ask("睡眠", wake, stream.ActionSleep)},
+			menuItem{label: "重新启动", do: ask("重新启动", "没保存的内容可能会丢失。", stream.ActionRestart)},
+			menuItem{label: "关机", do: ask("关机", "没保存的内容可能会丢失。"+wake, stream.ActionShutdown)})
 	}
 	v.a.u.menu("bar.keys", x, 50, 260, items)
+}
+
+func (v *view) setPrivacy(on bool) {
+	v.private = on
+	if on {
+		v.action(stream.ActionPrivacyOn)
+		v.a.toast("对方的显示器已变黑，它自己的键盘和鼠标也不起作用", 4*time.Second)
+	} else {
+		v.action(stream.ActionPrivacyOff)
+		v.a.toast("对方的显示器已恢复", 2500*time.Millisecond)
+	}
+}
+
+// saveShot writes the picture that is showing to a file.
+func (v *view) saveShot() {
+	if v.screen.last == nil {
+		return
+	}
+	img := v.screen.last.RGBA()
+	name := safeName(v.a.title(v.name) + " " + time.Now().Format("2006-01-02 15.04.05") + ".png")
+	go func() {
+		path := freeName(filepath.Join(downloadsDir(), name))
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			err = png.Encode(f, img)
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+		}
+		v.a.post(func() {
+			if err != nil {
+				v.a.toast("没能保存截图："+err.Error(), 6*time.Second)
+				return
+			}
+			v.a.toast("截图保存在 "+path, 4*time.Second)
+		})
+	}()
 }
 
 func (v *view) action(a string) {
@@ -609,7 +727,7 @@ func (v *view) lock() {
 	if v.os == "windows" {
 		text = "锁定后不能远程解锁：主机现在是以普通方式运行的，看不到 Windows 的锁屏。装成系统服务就可以。"
 	}
-	v.a.dialog = &askDialog{title: "锁定 " + v.name + " 的屏幕？", text: text, ok: "锁定", cancel: true, do: do}
+	v.a.dialog = &askDialog{title: "锁定 " + v.a.title(v.name) + " 的屏幕？", text: text, ok: "锁定", cancel: true, do: do}
 }
 
 func (v *view) askText() {
@@ -663,6 +781,10 @@ var explanations = []struct {
 	{regexp.MustCompile(`^connection to host lost`), "和主机的连接断了，没能恢复。请确认主机开着、连着网络。"},
 	{regexp.MustCompile(`^bad hello`), "主机的回应看不懂。请把两边都更新到最新版。"},
 	{regexp.MustCompile(`^not paired`), "还没有和这台主机配对，请重新连接。"},
+	{regexp.MustCompile(`^wrong password`), "密码不对。"},
+	{regexp.MustCompile(`^no password is set`), "那台电脑没有设置访问密码，请用 PIN。"},
+	{regexp.MustCompile(`^the password needs`), "密码太短，至少 6 个字。"},
+	{regexp.MustCompile(`^needs Windows 10 2004`), "那台电脑的 Windows 太旧，隐私屏需要 Windows 10 2004 以上。"},
 	{regexp.MustCompile(`^wrong PIN, too many`), "输错太多次，这个 PIN 已经作废。请点“换一个 PIN”。"},
 	{regexp.MustCompile(`^wrong PIN`), "PIN 不对，请再看一下主机屏幕。"},
 	{regexp.MustCompile(`^no pairing in progress`), "这个 PIN 已经过期。请点“换一个 PIN”。"},
@@ -814,4 +936,47 @@ func (p *pictures) fetch(s *screenImage) bool {
 	}
 	s.set(pic)
 	return true
+}
+
+// ---- the bit rate ----
+
+// adapter lowers the bit rate while the network loses pictures, and tries
+// more again when it has been fine for a while. Every change restarts the
+// host's encoder, so there are few.
+type adapter struct {
+	kbps    int // 0: as much as the settings allow
+	bad     int // recent seconds with trouble
+	calm    int // seconds without
+	patient int // seconds of calm before the next try
+	changed time.Time
+}
+
+const leastKbps = 1500
+
+// second gets the statistics of one second and tells whether to change.
+func (a *adapter) second(st client.Stats, most int, now time.Time) bool {
+	if st.Lost+st.Skipped/4 > 0 {
+		a.bad, a.calm = min(a.bad+2, 8), 0
+	} else {
+		a.bad, a.calm = max(a.bad-1, 0), a.calm+1
+	}
+	cur := most
+	if a.kbps > 0 {
+		cur = min(a.kbps, most)
+	}
+	switch {
+	case a.bad >= 4 && cur > leastKbps && now.Sub(a.changed) > 6*time.Second:
+		if a.kbps > 0 && now.Sub(a.changed) < 30*time.Second {
+			a.patient = min(max(a.patient, 20)*2, 300) // the last try was too much
+		}
+		a.kbps, a.bad, a.calm, a.changed = max(cur*6/10, leastKbps), 0, 0, now
+		return true
+	case a.kbps > 0 && a.calm >= max(a.patient, 20):
+		a.calm, a.changed = 0, now
+		if a.kbps = a.kbps * 14 / 10; a.kbps >= most {
+			a.kbps = 0
+		}
+		return true
+	}
+	return false
 }
