@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 	"unsafe"
@@ -65,6 +66,8 @@ func (c *macClipboard) ReadContent() (got clip.Content, err error) {
 		got.Text, err = c.Read()
 		return got, err
 	}
+	runtime.LockOSThread() // a pool belongs to its thread
+	defer runtime.UnlockOSThread()
 	pool := autoreleasePush()
 	defer autoreleasePop(pool)
 	pb := objc.ID(objc.GetClass("NSPasteboard")).Send(sel("generalPasteboard"))
@@ -114,6 +117,8 @@ func (c *macClipboard) WriteContent(v clip.Content) error {
 	if err := loadAppKit(); err != nil {
 		return err
 	}
+	runtime.LockOSThread() // a pool belongs to its thread
+	defer runtime.UnlockOSThread()
 	pool := autoreleasePush()
 	defer autoreleasePop(pool)
 	pb := objc.ID(objc.GetClass("NSPasteboard")).Send(sel("generalPasteboard"))

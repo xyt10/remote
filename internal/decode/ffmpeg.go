@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -75,8 +76,10 @@ func (d *ffmpegDecoder) start() error {
 	if d.codec != "h264" {
 		format, head = "ivf", ivfHeader(d.codec, d.sps)
 	}
-	if d.codec == "hevc" && !d.o.Simple {
-		args = append(args, "-hwaccel", "auto") // if there is something
+	if d.codec == "hevc" && !d.o.Simple && runtime.GOOS != "darwin" {
+		// The graphics card, if it can. On a Mac that would be VideoToolbox,
+		// which has been tried.
+		args = append(args, "-hwaccel", "auto")
 	}
 	if d.codec == "hevc" {
 		args = append(args, "-c:v", "hevc") // IVF is not made for it, so it has to be said
