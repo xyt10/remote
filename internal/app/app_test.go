@@ -3,11 +3,13 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
+	"image/png"
 	"io"
 	"math"
 	"net"
@@ -23,6 +25,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 
 	"github.com/xyt10/remote/internal/client"
+	"github.com/xyt10/remote/internal/clip"
 	"github.com/xyt10/remote/internal/coord"
 	"github.com/xyt10/remote/internal/host"
 	"github.com/xyt10/remote/internal/key"
@@ -297,7 +300,7 @@ func TestWindow(t *testing.T) {
 		}
 		return n
 	}
-	inj, clip := &recorder{}, &testClipboard{}
+	inj, far := &recorder{}, &testClipboard{}
 	files := t.TempDir()
 	os.WriteFile(filepath.Join(files, "年终总结.docx"), make([]byte, 48213), 0o644)
 	os.WriteFile(filepath.Join(files, "演示.mp4"), make([]byte, 7<<20), 0o644)
@@ -310,7 +313,7 @@ func TestWindow(t *testing.T) {
 		hctx, stop := context.WithCancel(ctx)
 		h, err := host.New(hostNode, host.Config{
 			StateDir: hostDir, FFmpeg: host.FFmpegConfig{Capture: "test", Encoder: "libx264", GOP: 2 * time.Second},
-			Audio: "test", Injector: inj, Logf: t.Logf, Clipboard: clip, Version: version, Updated: stop,
+			Audio: "test", Injector: inj, Logf: t.Logf, Clipboard: far, Version: version, Updated: stop,
 			Update: func(_ context.Context, _ io.Reader, say func(done, total int64)) (string, error) {
 				say(30<<20, 100<<20)
 				time.Sleep(3 * time.Second)
@@ -366,12 +369,12 @@ func TestWindow(t *testing.T) {
 	c.mu.Lock()
 	c.host = h
 	c.mu.Unlock()
-	far := func(name, os string, online bool) peer {
+	other := func(name, os string, online bool) peer {
 		return peer{Node: coord.Node{Name: name, OS: os, IP: "100.64.0.9", Online: online, Host: true, Wake: []wol.Addr{{}}}}
 	}
 	d.sync(func() {
 		p := append([]peer{}, d.a.peers...)
-		d.a.peers = append(p, far("客厅的 MacBook Pro", "darwin", false), far("workstation-with-a-very-long-name", "windows", false), far("nas", "linux", true))
+		d.a.peers = append(p, other("客厅的 MacBook Pro", "darwin", false), other("workstation-with-a-very-long-name", "windows", false), other("nas", "linux", true))
 		d.a.waking["workstation-with-a-very-long-name"] = time.Now()
 		d.a.say("已从 本机 发出唤醒信号，正在等它上线。", false)
 	})
@@ -425,7 +428,9 @@ func TestWindow(t *testing.T) {
 		return inj.has(func(e stream.InputEvent) bool { return e.Type == stream.InputKey && e.Code == kTab && e.Down })
 	})
 	if os.Getenv("REMOTE_DESKTOP_TEST") != "" {
-		realInput(t, d, inj, clip)
+		realInput(t, d, inj, far)
+	} else if here := host.Rich(d.a.clip); here != nil {
+		carryClipboards(t, d, here, far)
 	}
 	d.feed(input{x: 500, y: 20})
 	d.click("画质")
@@ -496,21 +501,81 @@ type testClipboard struct {
 	mu   sync.Mutex
 	seq  uint64
 	text string
+	more clip.Content
 }
 
 func (c *testClipboard) Seq() uint64           { c.mu.Lock(); defer c.mu.Unlock(); return c.seq }
 func (c *testClipboard) Read() (string, error) { c.mu.Lock(); defer c.mu.Unlock(); return c.text, nil }
-func (c *testClipboard) Write(s string) error {
+func (c *testClipboard) Write(s string) error  { return c.WriteContent(clip.Content{Text: s}) }
+func (c *testClipboard) ReadContent() (clip.Content, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.seq, c.text = c.seq+1, s
+	return clip.Content{Text: c.text, Image: c.more.Image, Files: c.more.Files}, nil
+}
+func (c *testClipboard) WriteContent(v clip.Content) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.seq, c.text, c.more = c.seq+1, v.Text, v
 	return nil
+}
+
+// carryClipboards copies a picture and files on either side and looks for
+// them on the other.
+func carryClipboards(t *testing.T, d *driver, here, far host.RichClipboard) {
+	arrives := func(what string, on host.RichClipboard, ok func(clip.Content) bool) {
+		t.Helper()
+		var c clip.Content
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+			if c, _ = on.ReadContent(); ok(c) {
+				return
+			}
+		}
+		t.Errorf("%s did not arrive; there is %q %q and a picture of %d bytes", what, c.Text, c.Files, len(c.Image))
+		d.picture("clipboard-failed")
+	}
+	pic := func(w int) []byte {
+		var b bytes.Buffer
+		png.Encode(&b, image.NewGray(image.Rect(0, 0, w, 40)))
+		return b.Bytes()
+	}
+	wide := func(w int) func(clip.Content) bool {
+		return func(c clip.Content) bool {
+			p, err := png.DecodeConfig(bytes.NewReader(c.Image))
+			return err == nil && p.Width == w
+		}
+	}
+	dir := t.TempDir()
+	file := func(name string) string {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, []byte(name), 0o644)
+		return p
+	}
+	holds := func(name string) func(clip.Content) bool {
+		return func(c clip.Content) bool {
+			if len(c.Files) != 1 || strings.HasPrefix(c.Files[0], dir) {
+				return false
+			}
+			b, _ := os.ReadFile(c.Files[0])
+			return string(b) == name && filepath.Base(c.Files[0]) == name
+		}
+	}
+	far.WriteContent(clip.Content{Image: pic(70)})
+	arrives("the host's picture", here, wide(70))
+	here.WriteContent(clip.Content{Image: pic(80)})
+	arrives("this computer's picture", far, wide(80))
+	far.WriteContent(clip.Content{Files: []string{file("主机的 文件.txt")}})
+	arrives("the host's file", here, holds("主机的 文件.txt"))
+	d.see("可以粘贴了")
+	d.picture("clipboard")
+	here.WriteContent(clip.Content{Files: []string{file("本机的 文件.txt")}})
+	arrives("this computer's file", far, holds("本机的 文件.txt"))
+	here.Write("")
 }
 
 // realInput moves the real mouse and types on the real keyboard of this
 // computer, and looks at what arrives at the host. While it is there, the
 // clipboards and how fast pictures come out are checked too.
-func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
+func realInput(t *testing.T, d *driver, rec *recorder, far *testClipboard) {
 	in := host.SystemInjector(host.InjectorOptions{Logf: t.Logf})
 	defer in.Close()
 	defer in.ReleaseAll()
@@ -614,7 +679,7 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 	key("F5", 63, 63)
 
 	if d.a.clip != nil {
-		clip.Write("来自主机 ✓")
+		far.Write("来自主机 ✓")
 		for end := time.Now().Add(8 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 			if s, _ := d.a.clip.Read(); s == "来自主机 ✓" {
 				break
@@ -626,13 +691,16 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 		}
 		d.a.clip.Write("来自本机 ✓")
 		for end := time.Now().Add(8 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-			if s, _ := clip.Read(); s == "来自本机 ✓" {
+			if s, _ := far.Read(); s == "来自本机 ✓" {
 				break
 			}
 			if time.Now().After(end) {
 				t.Error("this computer's clipboard did not arrive")
 				break
 			}
+		}
+		if here := host.Rich(d.a.clip); here != nil {
+			carryClipboards(t, d, here, far)
 		}
 	}
 

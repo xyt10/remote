@@ -25,6 +25,7 @@ import (
 	"golang.org/x/net/websocket"
 
 	"github.com/xyt10/remote/internal/client"
+	"github.com/xyt10/remote/internal/clip"
 	"github.com/xyt10/remote/internal/coord"
 	"github.com/xyt10/remote/internal/host"
 	"github.com/xyt10/remote/internal/mesh"
@@ -449,6 +450,26 @@ func (f *fakeClipboard) set(s string) {
 	f.text, f.seq = s, f.seq+1
 	f.mu.Unlock()
 }
+
+// richClipboard holds pictures and files, too.
+type richClipboard struct {
+	fakeClipboard
+	c clip.Content
+}
+
+func (f *richClipboard) ReadContent() (clip.Content, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.c, nil
+}
+func (f *richClipboard) WriteContent(c clip.Content) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seq++
+	f.c = c
+	return nil
+}
+
 func (f *fakeClipboard) get() string { s, _ := f.Read(); return s }
 
 func TestClipboardSync(t *testing.T) {

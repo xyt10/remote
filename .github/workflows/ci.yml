@@ -31,10 +31,16 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - uses: actions/cache@v4
+        if: runner.os != 'Linux'
+        with:
+          path: .cache/deps
+          key: deps-${{ matrix.os }}-${{ hashFiles('scripts/deps.sh') }}
+
       # ffmpeg lets the end-to-end tests cover H.264 and audio too.
       - name: Install ffmpeg (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth libgl1 libglx-mesa0 libegl1 libasound2t64 libxcursor1 libxi6 libxinerama1 libxrandr2 fonts-wqy-zenhei
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg xclip xvfb xauth libgl1 libglx-mesa0 libegl1 libasound2t64 libxcursor1 libxi6 libxinerama1 libxrandr2 fonts-wqy-zenhei
       - name: Install ffmpeg (macOS)
         if: runner.os == 'macOS'
         # The ffmpeg that release builds carry.

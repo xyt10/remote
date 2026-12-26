@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -71,10 +72,12 @@ type Host struct {
 	clip    Clipboard
 
 	clipMu   sync.Mutex
-	clipLast string // last text seen on or written to the host clipboard
+	clipLast string // clip.Content.ID of what was last seen on or written to the host clipboard
+	offer    *clipOffer
 
 	mu         sync.Mutex
 	active     *session
+	watcher    key.Public // whose session was started last, until it leaves
 	conns      map[*quic.Conn]key.Public
 	inputOwner *quic.Conn   // connection whose input was injected last
 	status     atomic.Value // string
@@ -268,6 +271,9 @@ func (h *Host) features() []string {
 	var f []string
 	if h.clip != nil {
 		f = append(f, stream.FeatureClipboard)
+		if Rich(h.clip) != nil {
+			f = append(f, stream.FeatureClipData)
+		}
 	}
 	if !h.cfg.NoFiles {
 		f = append(f, stream.FeatureFiles)
@@ -352,6 +358,13 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 		case <-time.After(10 * time.Second):
 		}
 		return
+	case stream.MsgClipGet, stream.MsgClipPut:
+		h.serveClip(s, name, peer, hello)
+		select {
+		case <-c.Context().Done():
+		case <-time.After(2 * time.Minute):
+		}
+		return
 	case stream.MsgFileList, stream.MsgFileGet, stream.MsgFilePut:
 		if !h.pairing.IsPaired(peer) {
 			s.CancelRead(0)
@@ -397,7 +410,7 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 			h.stopSession(sess)
 		}
 		if watching {
-			h.watcherGone(lockEnd, left)
+			h.watcherGone(peer, lockEnd, left)
 		}
 	}()
 	for {
@@ -443,7 +456,10 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 				h.stopSession(sess)
 			}
 			lockEnd, left = m.LockEnd, false
-			sess, err = h.startSession(c, ctrl, name, m)
+			h.mu.Lock()
+			h.watcher = peer
+			h.mu.Unlock()
+			sess, err = h.startSession(c, ctrl, name, m, slices.Contains(hello.Features, stream.FeatureClipData))
 			if err != nil {
 				ctrl.send(&stream.Msg{Type: stream.MsgError, Error: err.Error()})
 				continue
@@ -456,7 +472,7 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 			}
 			if watching {
 				watching = false
-				h.watcherGone(lockEnd, true)
+				h.watcherGone(peer, lockEnd, true)
 			}
 		case stream.MsgIDR:
 			if sess != nil {
@@ -520,6 +536,8 @@ func (h *Host) serveInput(ctx context.Context, c *quic.Conn, peer key.Public) {
 // ---- streaming session ----
 
 type session struct {
+	clipData bool // the client takes pictures and files, too
+
 	sleep  func() // lets the computer sleep again
 	name   string
 	conn   *quic.Conn
@@ -530,7 +548,7 @@ type session struct {
 	done   chan struct{}
 }
 
-func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stream.Msg) (*session, error) {
+func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stream.Msg, clipData bool) (*session, error) {
 	if m.Video == nil {
 		return nil, errors.New("missing video parameters")
 	}
@@ -582,7 +600,7 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 		}
 	}
 	ctx, cancel := context.WithCancel(c.Context())
-	s := &session{name: name, conn: c, ctrl: ctrl, video: video, audio: audio, cancel: cancel, done: make(chan struct{})}
+	s := &session{clipData: clipData, name: name, conn: c, ctrl: ctrl, video: video, audio: audio, cancel: cancel, done: make(chan struct{})}
 
 	s.sleep = func() {}
 	if h.cfg.Awake != AwakeOff {
@@ -708,7 +726,14 @@ func (h *Host) sendAudio(ctx context.Context, s *session) {
 
 // watcherGone ends what was meant for the time that somebody is watching. A
 // client that went by accident gets a while to come back.
-func (h *Host) watcherGone(lock, left bool) {
+func (h *Host) watcherGone(peer key.Public, lock, left bool) {
+	if left {
+		h.mu.Lock()
+		if h.watcher == peer {
+			h.watcher = key.Public{}
+		}
+		h.mu.Unlock()
+	}
 	free := func() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.active == nil }
 	end := func() {
 		if !free() {

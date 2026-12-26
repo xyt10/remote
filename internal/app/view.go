@@ -19,6 +19,7 @@ import (
 	"github.com/xyt10/remote/internal/client"
 	"github.com/xyt10/remote/internal/coord"
 	"github.com/xyt10/remote/internal/decode"
+	"github.com/xyt10/remote/internal/host"
 	"github.com/xyt10/remote/internal/stream"
 )
 
@@ -56,10 +57,7 @@ type view struct {
 	private bool // the host's screen is black
 	adapt   adapter
 
-	clipSent string
-	clipSeq  uint64
-	clipAt   time.Time
-	clipBusy bool
+	clip viewClipboard
 }
 
 func (a *app) viewOf(name string) *view {
@@ -131,6 +129,7 @@ func (v *view) close() {
 		v.sound = nil
 	}
 	v.pic.close()
+	v.clip.end()
 }
 
 // connect starts a session.
@@ -145,7 +144,7 @@ func (v *view) connect() {
 	sound := v.sound
 	var s *client.Session
 	ready := make(chan struct{})
-	s = v.a.cl.Open(v.a.ctx, client.Options{Host: v.key, Video: v.used, Audio: v.a.set.Audio, Display: v.display, LockEnd: v.a.set.LockEnd}, client.Handler{
+	s = v.a.cl.Open(v.a.ctx, client.Options{Host: v.key, Video: v.used, Audio: v.a.set.Audio, Display: v.display, LockEnd: v.a.set.LockEnd, ClipData: host.Rich(v.a.clip) != nil}, client.Handler{
 		Event: func(e client.Event) {
 			<-ready
 			v.a.post(func() {
@@ -198,7 +197,7 @@ func (v *view) event(e client.Event) {
 		} else {
 			v.status = ""
 		}
-		v.clipSent, v.clipSeq = "", 0
+		v.clip.reset()
 	case client.EventPairNeeded:
 		v.a.dialog = &pinDialog{v: v, password: v.features[stream.FeaturePassword]}
 	case client.EventPairFailed:
@@ -225,7 +224,11 @@ func (v *view) event(e client.Event) {
 			v.apply()
 		}
 	case client.EventClipboard:
-		v.gotClipboard(e.Text)
+		if e.Clip != nil {
+			v.gotClip(e.Clip)
+		} else {
+			v.gotClipboard(e.Text)
+		}
 	case client.EventNotice:
 		if e.Notice == stream.NoticeFailed {
 			v.a.toast("没有做成："+explain(e.Text), 6*time.Second)
@@ -641,6 +644,10 @@ func (v *view) keysMenu(x float64) {
 		items = append(items, menuItem{label: s.label, hint: s.keys, do: func() { v.input.combo(s.codes) }})
 	}
 	line := true
+	if big := v.clip.big; big != nil {
+		items = append(items, menuItem{label: big.label, line: line, do: big.do})
+		line = false
+	}
 	if v.features[stream.FeatureText] {
 		items = append(items, menuItem{label: "输入文字…", line: line, do: v.askText})
 		line = false
@@ -735,40 +742,6 @@ func (v *view) askText() {
 		with: func(s string) { v.input.typeText(s) }}
 }
 
-// ---- clipboard ----
-
-func (v *view) syncClipboard(now time.Time) {
-	c := v.a.clip
-	if c == nil || v.sess == nil || !v.features[stream.FeatureClipboard] || v.clipBusy || now.Sub(v.clipAt) < 700*time.Millisecond || !ebiten.IsFocused() {
-		return
-	}
-	v.clipAt = now
-	seq := c.Seq()
-	if seq != 0 && seq == v.clipSeq {
-		return
-	}
-	v.clipBusy = true
-	go func() { // reading may wait for the program that owns it
-		text, err := c.Read()
-		v.a.post(func() {
-			v.clipBusy, v.clipSeq = false, seq
-			text = strings.ReplaceAll(text, "\r\n", "\n")
-			if err == nil && text != "" && text != v.clipSent && v.sess != nil {
-				v.clipSent = text
-				v.sess.Clipboard(text)
-			}
-		})
-	}()
-}
-
-func (v *view) gotClipboard(text string) {
-	if v.a.clip == nil || text == v.clipSent {
-		return
-	}
-	v.clipSent = text
-	go v.a.clip.Write(text)
-}
-
 // ---- messages ----
 
 var explanations = []struct {
@@ -793,6 +766,9 @@ var explanations = []struct {
 	{regexp.MustCompile(`^too many PIN requests`), "请求 PIN 太频繁，请稍后再试。"},
 	{regexp.MustCompile(`^the host is too old to update`), "版本太旧，不会自己更新。请在那台电脑上手动装一次新版本，以后就能从这里更新。"},
 	{regexp.MustCompile(`^(this host cannot update itself|not allowed)`), "那台电脑不允许这样做。"},
+	{regexp.MustCompile(`^the clipboard has changed`), "对方的剪贴板已经换了内容。"},
+	{regexp.MustCompile(`^too many files`), "文件太多（最多 3000 个），请先压缩成一个文件。"},
+	{regexp.MustCompile(`^the picture is too big`), "图片太大。"},
 	{regexp.MustCompile(`^already updating`), "它正在更新。"},
 	{regexp.MustCompile(`^h264 needs ffmpeg`), "主机上没有 ffmpeg，不能用 H.264。请在设置里把编码改成 JPEG，或者在主机上换用自带 ffmpeg 的版本。"},
 	{regexp.MustCompile(`needs ffmpeg`), "主机上没有 ffmpeg，抓不到画面。请在主机上换用自带 ffmpeg 的版本。"},

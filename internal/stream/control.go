@@ -61,6 +61,11 @@ type Msg struct {
 	// clipboard; notice: details
 	Text string `json:"text,omitempty"`
 
+	// clipboard with a picture or files, clip_get, clip_put: ClipImage or
+	// ClipFiles. T names the content, Size and Count say how much it is.
+	Kind  string `json:"kind,omitempty"`
+	Count int    `json:"count,omitempty"`
+
 	// action / notice
 	Action string `json:"action,omitempty"`
 
@@ -110,6 +115,7 @@ const (
 	FeaturePower     = "power"    // ActionSleep, ActionRestart and ActionShutdown work
 	FeaturePrivacy   = "privacy"  // ActionPrivacyOn and ActionPrivacyOff work
 	FeaturePassword  = "password" // pairs with a password, too
+	FeatureClipData  = "clipdata" // clip_get and clip_put; also announced by clients
 )
 
 // VideoParams are the stream settings the client asks for.
@@ -150,6 +156,15 @@ const (
 	MsgFilePut    = "file_put"
 	MsgFileResult = "file_result"
 
+	// Pictures and files of the clipboard, on their own streams as well. The
+	// host tells of them with a clipboard message, and the client asks for the
+	// content (T) with clip_get; the answer is a file_result with Kind and
+	// Entries and then the data of all entries. clip_put has Kind and Entries
+	// itself, followed by the data; the host puts it on its clipboard and
+	// answers with file_result.
+	MsgClipGet = "clip_get"
+	MsgClipPut = "clip_put"
+
 	// The first message of a connection, too: asks for the host's version
 	// (Action "") or that it replaces itself by the newest release
 	// (ActionUpdate). The host answers with update_status: Done and Size while
@@ -160,6 +175,12 @@ const (
 
 // ActionUpdate is for MsgUpdate.
 const ActionUpdate = "install"
+
+// What else than text a clipboard can hold.
+const (
+	ClipImage = "image"
+	ClipFiles = "files"
+)
 
 // MaxClipboard is the largest clipboard text synced, in bytes.
 const MaxClipboard = 512 << 10
