@@ -127,6 +127,10 @@ jobs:
           go build -o remote-bin ./cmd/remote
           ./remote-bin version
 
+      - name: Update itself (Linux)
+        if: runner.os == 'Linux'
+        run: scripts/ci-update-linux.sh
+
       # The runners have a real desktop that nobody uses: capture it, move
       # its mouse and type into an editor.
       - name: Real desktop (Windows, macOS)

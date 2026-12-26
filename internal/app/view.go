@@ -791,6 +791,9 @@ var explanations = []struct {
 	{regexp.MustCompile(`^too many wrong PINs: pairing is locked`), "输错太多次，配对已锁定。请重新启动主机上的 Remote。"},
 	{regexp.MustCompile(`^too many wrong PINs`), "输错太多次，请一小时后再试。"},
 	{regexp.MustCompile(`^too many PIN requests`), "请求 PIN 太频繁，请稍后再试。"},
+	{regexp.MustCompile(`^the host is too old to update`), "版本太旧，不会自己更新。请在那台电脑上手动装一次新版本，以后就能从这里更新。"},
+	{regexp.MustCompile(`^(this host cannot update itself|not allowed)`), "那台电脑不允许这样做。"},
+	{regexp.MustCompile(`^already updating`), "它正在更新。"},
 	{regexp.MustCompile(`^h264 needs ffmpeg`), "主机上没有 ffmpeg，不能用 H.264。请在设置里把编码改成 JPEG，或者在主机上换用自带 ffmpeg 的版本。"},
 	{regexp.MustCompile(`needs ffmpeg`), "主机上没有 ffmpeg，抓不到画面。请在主机上换用自带 ffmpeg 的版本。"},
 }

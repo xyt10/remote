@@ -3,15 +3,10 @@
 package app
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"image/color"
-	"net/http"
-	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -254,15 +249,8 @@ func (d *settingsDialog) draw(a *app, u *ui) bool {
 		}
 		y += 40
 		tw = u.text("Remote "+strings.TrimPrefix(a.o.Version, "v")+"  ", x, y, styleSmall, u.muted)
-		if a.update != "" {
-			tw += u.text(a.update+"  ", x+tw, y, styleSmall, u.muted)
-			if strings.HasPrefix(a.update, "有新版本") {
-				if _, ok := u.linkText("download", "打开下载页", x+tw, y, styleSmall); ok {
-					a.o.OpenURL(releasesPage)
-				}
-			}
-		} else if _, ok := u.linkText("update", "检查更新", x+tw, y, styleSmall); ok {
-			a.checkUpdate()
+		if _, ok := u.linkText("update", "检查更新", x+tw, y, styleSmall); ok {
+			a.askUpdates()
 		}
 		return y + 30 - c.y
 	})
@@ -270,47 +258,6 @@ func (d *settingsDialog) draw(a *app, u *ui) bool {
 		a.settingsChanged()
 	}
 	return open
-}
-
-const releasesPage = "https://github.com/xyt10/remote/releases/latest"
-
-// checkUpdate asks GitHub for the newest version; only when told to.
-func (a *app) checkUpdate() {
-	a.update = "正在检查…"
-	go func() {
-		say := ""
-		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
-		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/xyt10/remote/releases/latest", nil)
-		req.Header.Set("Accept", "application/vnd.github+json")
-		var rel struct {
-			Tag string `json:"tag_name"`
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err == nil {
-			err = json.NewDecoder(resp.Body).Decode(&rel)
-			resp.Body.Close()
-		}
-		switch {
-		case err != nil || rel.Tag == "":
-			say = "没能检查更新，请稍后再试"
-		case newer(rel.Tag, a.o.Version):
-			say = "有新版本 " + strings.TrimPrefix(rel.Tag, "v")
-		default:
-			say = "已经是最新版"
-		}
-		a.post(func() { a.update = say })
-	}()
-}
-
-// newer compares versions such as v0.10.2; ours may be a development build.
-func newer(theirs, ours string) bool {
-	num := func(s string) (n [3]int) {
-		fmt.Sscanf(strings.TrimPrefix(s, "v"), "%d.%d.%d", &n[0], &n[1], &n[2])
-		return n
-	}
-	t, o := num(theirs), num(ours)
-	return slices.Compare(t[:], o[:]) > 0
 }
 
 // settingsChanged keeps the settings and has the open streams use them.

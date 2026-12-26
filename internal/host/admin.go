@@ -3,6 +3,7 @@ package host
 import (
 	"encoding/json"
 	"html/template"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -37,7 +38,7 @@ func (h *Host) AdminHandler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"self": h.node.Self(), "status": h.Status(),
-			"pending": h.pairing.Pending(), "clients": h.pairing.Clients(), "password": h.pairing.HasPassword(),
+			"pending": h.pairing.Pending(), "clients": h.pairing.Clients(), "password": h.pairing.HasPassword(), "version": h.cfg.Version,
 		})
 	})
 	mux.HandleFunc("/password", func(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +49,25 @@ func (h *Host) AdminHandler() http.Handler {
 		if err := h.SetPassword(r.FormValue("password")); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 		}
+	})
+	// The body may be a copy of the release, which saves a download: only a
+	// published program is accepted.
+	mux.HandleFunc("/update", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !localRequest(r) || !sameOrigin(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var program io.Reader
+		if r.ContentLength != 0 {
+			program = r.Body
+		}
+		v, err := h.update(r.Context(), "this computer", program, nil)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"updated": v})
 	})
 	mux.HandleFunc("/unpair", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || !localRequest(r) || !sameOrigin(r) {

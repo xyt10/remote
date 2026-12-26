@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"io"
 	"math"
 	"net"
 	"os"
@@ -84,7 +85,11 @@ func (c *testComputer) Join(_ context.Context, code string) error {
 	return nil
 }
 func (c *testComputer) InstallHost(context.Context, bool) error { return errors.New("没有安装") }
-func (c *testComputer) UninstallHost(context.Context) error     { return nil }
+func (c *testComputer) Update(_ context.Context, say func(done, total int64)) error {
+	say(50<<20, 100<<20)
+	return errors.New("没有更新")
+}
+func (c *testComputer) UninstallHost(context.Context) error { return nil }
 func (c *testComputer) Unpair(_ context.Context, k string) error {
 	pk, err := key.ParsePublic(k)
 	if err != nil {
@@ -299,14 +304,27 @@ func TestWindow(t *testing.T) {
 	os.Mkdir(filepath.Join(files, "照片"), 0o755)
 	t.Setenv("HOME", files)
 	t.Setenv("USERPROFILE", files)
-	h, err := host.New(start("study-pc"), host.Config{
-		StateDir: t.TempDir(), FFmpeg: host.FFmpegConfig{Capture: "test", Encoder: "libx264", GOP: 2 * time.Second},
-		Audio: "test", Injector: inj, Logf: t.Logf, Clipboard: clip,
-	})
-	if err != nil {
-		t.Fatal(err)
+	hostNode, hostDir := start("study-pc"), t.TempDir()
+	var served chan struct{} // closed when the host has ended
+	serve := func(version string) *host.Host {
+		hctx, stop := context.WithCancel(ctx)
+		h, err := host.New(hostNode, host.Config{
+			StateDir: hostDir, FFmpeg: host.FFmpegConfig{Capture: "test", Encoder: "libx264", GOP: 2 * time.Second},
+			Audio: "test", Injector: inj, Logf: t.Logf, Clipboard: clip, Version: version, Updated: stop,
+			Update: func(_ context.Context, _ io.Reader, say func(done, total int64)) (string, error) {
+				say(30<<20, 100<<20)
+				time.Sleep(3 * time.Second)
+				return "0.9.0", nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		served = make(chan struct{})
+		go func(done chan struct{}) { h.Serve(hctx); close(done) }(served)
+		return h
 	}
-	go h.Serve(ctx)
+	h := serve("0.8.0")
 
 	c := &testComputer{t: t, dir: t.TempDir()}
 	d := &driver{t: t, frame: make(chan struct{})}
@@ -449,6 +467,29 @@ func TestWindow(t *testing.T) {
 	d.click("取消配对")
 	d.see("正在进行的连接会断开")
 	d.picture("ask")
+	d.key(ebiten.KeyEscape)
+
+	// Newer versions, here and there.
+	d.sync(func() {
+		newestVersion = func(context.Context) (string, error) { return "0.9.0", nil }
+		d.a.u.theme = lightTheme
+	})
+	d.click("设置")
+	d.see("画面和声音")
+	d.feed(input{x: 560, y: 400, wheel: -50}, input{x: 560, y: 400})
+	d.click("检查更新")
+	d.see("版本 0.8.0")
+	d.picture("updates")
+	d.click("全部更新")
+	d.see("30%")
+	d.picture("updating")
+	d.see("正在重新启动")
+	<-served
+	serve("0.9.0")
+	d.see("版本 0.9.0，已是最新")
+	d.see("没有更新") // what this computer says
+	d.picture("updated")
+	d.key(ebiten.KeyEscape)
 }
 
 type testClipboard struct {
@@ -684,17 +725,6 @@ func TestAdapter(t *testing.T) {
 	}
 	if run(3000, 0); a.kbps != 0 {
 		t.Errorf("all is well again: %+v", a)
-	}
-}
-
-func TestNewer(t *testing.T) {
-	for _, c := range []struct {
-		theirs, ours string
-		want         bool
-	}{{"v0.10.0", "0.9.9", true}, {"v0.2.0", "0.2.0", false}, {"v0.2.0", "v0.2.0-5-gabc", false}, {"v1.0.0", "dev", true}, {"v0.2.0", "0.3.0", false}} {
-		if newer(c.theirs, c.ours) != c.want {
-			t.Errorf("%+v", c)
-		}
 	}
 }
 

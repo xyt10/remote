@@ -28,6 +28,9 @@ type Computer interface {
 	Unpair(ctx context.Context, client string) error
 	// SetPassword sets the password that pairs without a PIN; "" removes it.
 	SetPassword(ctx context.Context, password string) error
+	// Update replaces the program, and the host in the background, by the
+	// newest release. The window closes then, to be started again.
+	Update(ctx context.Context, say func(done, total int64)) error
 	// Connect joins the network to use other computers.
 	Connect(ctx context.Context) (*mesh.Node, error)
 }
@@ -42,7 +45,9 @@ type State struct {
 	Status    string // who is streaming, for people; "" if nobody
 	Pending   []Pending
 	Clients   []Paired
-	Password  bool // one is set
+	Password  bool   // one is set
+	Version   string // of the host that runs; "" if it does not say
+	Key       string // of that host in the network
 }
 
 // Pending is a device that wants to pair.

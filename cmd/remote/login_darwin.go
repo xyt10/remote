@@ -15,10 +15,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/xyt10/remote/internal/host"
+	"github.com/xyt10/remote/internal/update"
 )
 
 // The sign-in screen of a Mac belongs to no user, so the LaunchAgent of one
@@ -264,6 +268,8 @@ func runLoginHost(ctx context.Context) error {
 	o.nf.state, o.admin, o.audio, o.signIn = state, "", "off", true
 	o.noFiles, o.noClipboard = true, true
 	log.Print("login: the sign-in screen is there")
+	o.busy = new(atomic.Pointer[host.Host])
+	go followVersion(ctx, filepath.Join(cfg.State, versionFile), o.busy)
 	return takeTurns(ctx, 0, func(ctx context.Context) error {
 		// The same device as the user's host, with the pairings of today.
 		if err := os.MkdirAll(state, 0o700); err != nil {
@@ -284,6 +290,33 @@ func runLoginHost(ctx context.Context) error {
 		}
 		return serveHost(ctx, &o)
 	})
+}
+
+// followVersion updates this copy of the program, which only root can
+// change, once the user's has been updated. The user's says no more than
+// that it is time: what gets installed is the newest release.
+func followVersion(ctx context.Context, path string, h *atomic.Pointer[host.Host]) {
+	time.Sleep(10 * time.Second) // whoever waits for the sign-in screen comes first
+	for ctx.Err() == nil {
+		sleep := time.After(time.Minute)
+		if f, err := os.Open(path); err == nil {
+			b, _ := io.ReadAll(io.LimitReader(f, 64))
+			f.Close()
+			if cur := h.Load(); update.Newer(string(b), version) && cur != nil && cur.Status() == "idle" {
+				v, err := updateSelf(ctx, nil, nil)
+				if err == nil {
+					log.Printf("login: updated from %s to %s", version, v)
+					os.Exit(0) // launchd starts the new one
+				}
+				log.Printf("login: update: %v", err)
+				sleep = time.After(30 * time.Minute)
+			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-sleep:
+		}
+	}
 }
 
 // screenOwner is the user whose session is on the screen; 0 is the sign-in
@@ -327,6 +360,9 @@ func takeTurns(ctx context.Context, uid int, serve func(context.Context) error) 
 		end()
 		if ctx.Err() != nil {
 			return nil
+		}
+		if errors.Is(err, errUpdated) {
+			return err
 		}
 		if err != nil {
 			// Most likely the other one is not quite gone.

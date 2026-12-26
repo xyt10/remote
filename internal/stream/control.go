@@ -42,6 +42,10 @@ type Msg struct {
 	Displays []Display `json:"displays,omitempty"`
 	Features []string  `json:"features,omitempty"` // FeatureClipboard, ...
 
+	// update_status; hello: the program's version, e.g. 0.3.0
+	Build string `json:"build,omitempty"`
+	Done  int64  `json:"done,omitempty"` // bytes, of Size
+
 	// pair_pin / pair_result
 	Proof    string `json:"proof,omitempty"`
 	Password bool   `json:"password,omitempty"` // the proof is of the host's password, not of a PIN
@@ -145,7 +149,17 @@ const (
 	MsgFileGet    = "file_get"
 	MsgFilePut    = "file_put"
 	MsgFileResult = "file_result"
+
+	// The first message of a connection, too: asks for the host's version
+	// (Action "") or that it replaces itself by the newest release
+	// (ActionUpdate). The host answers with update_status: Done and Size while
+	// it works, at last OK and Build or Error.
+	MsgUpdate       = "update"
+	MsgUpdateStatus = "update_status"
 )
+
+// ActionUpdate is for MsgUpdate.
+const ActionUpdate = "install"
 
 // MaxClipboard is the largest clipboard text synced, in bytes.
 const MaxClipboard = 512 << 10

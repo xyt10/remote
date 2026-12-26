@@ -107,7 +107,7 @@ type app struct {
 	shot     func(*ebiten.Image) // takes a picture of the next frame
 	files    uploads
 	browsers map[string]*fileBrowser // by host
-	update   string                  // what is known about newer versions
+	updates  updates
 }
 
 // dialog lies over the page. draw returns false when it is done.

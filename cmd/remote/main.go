@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -33,6 +34,7 @@ import (
 	"github.com/xyt10/remote/internal/host"
 	"github.com/xyt10/remote/internal/key"
 	"github.com/xyt10/remote/internal/mesh"
+	"github.com/xyt10/remote/internal/update"
 )
 
 var version = "dev"
@@ -49,6 +51,7 @@ const usage = `remote %s — 自托管远程桌面（组网 + 串流 + 客户端
   remote setup            在被控电脑上运行一次：准备内置的 ffmpeg、安装需要的驱动（手柄、声音、键鼠权限）
   remote install host|client [flags]   设为自动运行（Windows 主机装成系统服务，开机即可用；参数同上）
   remote uninstall host|client         取消自动运行
+  remote update           更新到最新版：下载、核对、替换这个程序和后台的主机（加 -check 只看有没有）
   remote licenses         内置第三方程序的许可证和源码地址
   remote version
 
@@ -87,6 +90,10 @@ func main() {
 		err = runUninstall(os.Args[2:])
 	case "autostart":
 		err = runAutostart(ctx, os.Args[2:])
+	case "restart-task": // Windows, see again_windows.go
+		err = runRestartTask(os.Args[2:])
+	case "update":
+		err = runUpdate(ctx, os.Args[2:])
 	// The Windows service (service_windows.go); not for typing by hand.
 	case "install-service":
 		err = runInstallService(os.Args[2:])
@@ -117,6 +124,10 @@ func main() {
 	default:
 		fmt.Fprintf(os.Stderr, usage, version)
 		os.Exit(2)
+	}
+	if errors.Is(err, errUpdated) {
+		log.Print("update: starting the new version")
+		err = startAgain()
 	}
 	if err != nil {
 		log.Fatal(err)
@@ -229,6 +240,7 @@ type hostOpts struct {
 	fec                                    int
 	noInput, noClipboard, noFiles          bool
 	signIn                                 bool // on the sign-in screen of a Mac
+	busy                                   *atomic.Pointer[host.Host]
 }
 
 func hostFlagSet(o *hostOpts) *flag.FlagSet {
@@ -300,6 +312,12 @@ func serveHost(ctx context.Context, o *hostOpts) error {
 		return err
 	}
 	defer node.Close()
+	update.Clean()
+	if !o.signIn { // for the sign-in screen's host, see followVersion
+		os.WriteFile(filepath.Join(nf.state, versionFile), []byte(version), 0o600)
+	}
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
 	h, err := host.New(node, host.Config{
 		StateDir:      nf.state,
 		FFmpeg:        host.FFmpegConfig{Path: o.ffmpeg, Capture: o.capture, Encoder: o.encoder, GOP: o.gop},
@@ -314,9 +332,16 @@ func serveHost(ctx context.Context, o *hostOpts) error {
 		ShowPIN:       !o.signIn,
 		SignIn:        o.signIn,
 		Logf:          log.Printf,
+		Version:       version,
+		Update:        updateSelf,
+		Updated:       func() { end(errUpdated) },
 	})
 	if err != nil {
 		return err
+	}
+	if o.busy != nil {
+		o.busy.Store(h)
+		defer o.busy.Store(nil)
 	}
 	if o.admin != "" {
 		ln, err := net.Listen("tcp", o.admin)
@@ -328,8 +353,15 @@ func serveHost(ctx context.Context, o *hostOpts) error {
 			go (&http.Server{Handler: h.AdminHandler(), ReadHeaderTimeout: 10 * time.Second}).Serve(ln)
 		}
 	}
-	return h.Serve(ctx)
+	err = h.Serve(ctx)
+	if errors.Is(context.Cause(ctx), errUpdated) {
+		return errUpdated
+	}
+	return err
 }
+
+// versionFile in the host's state directory says which version ran last.
+const versionFile = "version"
 
 func runClient(ctx context.Context, args []string) error {
 	var o clientOpts

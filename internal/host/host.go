@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,6 +50,15 @@ type Config struct {
 	// System overrides locking, sleep, restart, shutdown and privacy (tests).
 	System func(action string) error
 	Logf   func(string, ...any)
+
+	// Version is that of the program.
+	Version string
+	// Update replaces the program by the newest release and returns its
+	// version. program is a copy of the release if somebody has one here,
+	// else nil. Without this function the host cannot update itself.
+	Update func(ctx context.Context, program io.Reader, say func(done, total int64)) (string, error)
+	// Updated is called when it is time to start the new program.
+	Updated func()
 }
 
 // Host serves streams.
@@ -70,6 +80,8 @@ type Host struct {
 	status     atomic.Value // string
 	frameID    atomic.Uint32
 	pinShown   atomic.Bool // a PIN window is open
+
+	updating sync.Mutex
 
 	privMu  sync.Mutex
 	private func() // ends privacy, nil if it is off
@@ -332,6 +344,14 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 	}
 	switch hello.Type {
 	case stream.MsgHello:
+	case stream.MsgUpdate:
+		h.serveUpdate(ctx, s, name, h.pairing.IsPaired(peer), hello.Action)
+		s.Close()
+		select {
+		case <-c.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+		return
 	case stream.MsgFileList, stream.MsgFileGet, stream.MsgFilePut:
 		if !h.pairing.IsPaired(peer) {
 			s.CancelRead(0)
@@ -355,7 +375,7 @@ func (h *Host) serveConn(ctx context.Context, c *quic.Conn) {
 		return
 	}
 	h.cfg.Logf("host: %s (%s) connected, path %+v", name, peer.Short(), h.node.Path(peer))
-	reply := &stream.Msg{Type: stream.MsgHello, Name: h.node.Self().Name, Version: stream.Version, Paired: h.pairing.IsPaired(peer), Codecs: h.codecs(), Features: h.features()}
+	reply := &stream.Msg{Type: stream.MsgHello, Name: h.node.Self().Name, Version: stream.Version, Paired: h.pairing.IsPaired(peer), Codecs: h.codecs(), Features: h.features(), Build: h.cfg.Version}
 	if w, hh := screenSize(); w > 0 {
 		reply.Screen = &stream.Size{W: w, H: hh}
 	}
