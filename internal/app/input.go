@@ -93,10 +93,9 @@ func (f *forwarder) run(u *ui, box rect, overBar bool) {
 
 	// Keyboard.
 	if !f.hooked {
-		for _, k := range inpututil.AppendJustPressedKeys(nil) {
-			if c := keyCodes[k]; c != 0 {
-				f.key(c, true, now)
-			}
+		first, then := byModifier(inpututil.AppendJustPressedKeys(nil))
+		for _, c := range append(first, then...) {
+			f.key(c, true, now)
 		}
 	}
 	for len(hookedKeys) > 0 { // on a Mac only those that the window does not get
@@ -104,10 +103,9 @@ func (f *forwarder) run(u *ui, box rect, overBar bool) {
 		f.key(k.code, k.down, now)
 	}
 	if !f.hooked {
-		for _, k := range inpututil.AppendJustReleasedKeys(nil) {
-			if c := keyCodes[k]; c != 0 {
-				f.key(c, false, now)
-			}
+		last, first := byModifier(inpututil.AppendJustReleasedKeys(nil))
+		for _, c := range append(first, last...) {
+			f.key(c, false, now)
 		}
 	}
 	if f.v.sess == nil || f.v.a.cur != f.v { // a shortcut ended it
@@ -216,11 +214,31 @@ func (f *forwarder) key(code uint16, down bool, now time.Time) {
 	}
 	f.held = append(f.held, code)
 	f.send(stream.InputEvent{Type: stream.InputKey, Code: code, Down: true})
-	switch code {
-	case kCtrl, kRCtrl, kAlt, kRAlt, kShift, kRShift, kMeta, kMeta + 1, kCaps:
-	default:
+	if !isModifier(code) && code != kCaps {
 		f.repeatKey, f.repeatAt = code, now.Add(500*time.Millisecond)
 	}
+}
+
+func isModifier(code uint16) bool {
+	switch code {
+	case kCtrl, kRCtrl, kAlt, kRAlt, kShift, kRShift, kMeta, kMeta + 1:
+		return true
+	}
+	return false
+}
+
+// byModifier splits the keys of one frame. They come in the order of the
+// alphabet, not of the fingers: when the computer is slow and a frame has
+// Shift and A, A would be first.
+func byModifier(keys []ebiten.Key) (mods, others []uint16) {
+	for _, k := range keys {
+		if c := keyCodes[k]; isModifier(c) {
+			mods = append(mods, c)
+		} else if c != 0 {
+			others = append(others, c)
+		}
+	}
+	return mods, others
 }
 
 // ownKey handles our own shortcuts: Ctrl+Alt+Shift and a letter.

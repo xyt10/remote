@@ -40,7 +40,7 @@ jobs:
       # ffmpeg lets the end-to-end tests cover H.264 and audio too.
       - name: Install ffmpeg (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg xclip xvfb xauth libgl1 libglx-mesa0 libegl1 libasound2t64 libxcursor1 libxi6 libxinerama1 libxrandr2 fonts-wqy-zenhei
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg xclip xdotool xvfb xauth libgl1 libglx-mesa0 libegl1 libasound2t64 libxcursor1 libxi6 libxinerama1 libxrandr2 fonts-wqy-zenhei
       - name: Install ffmpeg (macOS)
         if: runner.os == 'macOS'
         # The ffmpeg that release builds carry.

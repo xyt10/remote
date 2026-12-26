@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -429,8 +430,23 @@ func TestWindow(t *testing.T) {
 	})
 	if os.Getenv("REMOTE_DESKTOP_TEST") != "" {
 		realInput(t, d, inj, far)
-	} else if here := host.Rich(d.a.clip); here != nil {
-		carryClipboards(t, d, here, far)
+	} else {
+		if here := host.Rich(d.a.clip); here != nil {
+			carryClipboards(t, d, here, far)
+		}
+		if tool, err := exec.LookPath("xdotool"); err == nil {
+			d.real()
+			names := map[uint16]string{kCtrl: "Control_L", kAlt: "Alt_L", kShift: "Shift_L", kS: "s", 30: "a"}
+			keysAtOnce(t, d, inj, func(e *stream.InputEvent) {
+				do := "keyup"
+				if e.Down {
+					do = "keydown"
+				}
+				if out, err := exec.Command(tool, do, names[e.Code]).CombinedOutput(); err != nil {
+					t.Errorf("xdotool: %v %s", err, out)
+				}
+			})
+		}
 	}
 	d.feed(input{x: 500, y: 20})
 	d.click("画质")
@@ -586,6 +602,45 @@ func carryClipboards(t *testing.T, d *driver, here, far host.RichClipboard) {
 	here.Write("")
 }
 
+// keysAtOnce presses keys together while the window is busy, so that it learns
+// of all of them in the same frame. A slow computer does that by itself.
+func keysAtOnce(t *testing.T, d *driver, rec *recorder, inject func(*stream.InputEvent)) {
+	press := func(codes ...uint16) {
+		for _, down := range []bool{true, false} {
+			d.sync(func() { // the window waits for this
+				for _, c := range codes {
+					inject(&stream.InputEvent{Type: stream.InputKey, Code: c, Down: down})
+				}
+				time.Sleep(100 * time.Millisecond)
+			})
+			time.Sleep(200 * time.Millisecond)
+			slices.Reverse(codes)
+		}
+	}
+	shown := func() (on bool) { d.sync(func() { on = d.a.cur.show }); return on }
+	was := shown()
+	press(kCtrl, kAlt, kShift, kS)
+	if shown() == was {
+		t.Error("a shortcut in one go did nothing")
+	}
+	if press(kCtrl, kAlt, kShift, kS); shown() != was {
+		t.Error("a shortcut in one go did nothing the second time")
+	}
+	rec.clear()
+	press(kShift, 30)
+	var got []string
+	rec.mu.Lock()
+	for _, e := range rec.events {
+		if e.Type == stream.InputKey {
+			got = append(got, fmt.Sprint(e.Code, e.Down))
+		}
+	}
+	rec.mu.Unlock()
+	if want := []string{"42 true", "30 true", "30 false", "42 false"}; !slices.Equal(got, want) {
+		t.Errorf("Shift+A in one go: %q", got)
+	}
+}
+
 // realInput moves the real mouse and types on the real keyboard of this
 // computer, and looks at what arrives at the host. While it is there, the
 // clipboards and how fast pictures come out are checked too.
@@ -717,6 +772,8 @@ func realInput(t *testing.T, d *driver, rec *recorder, far *testClipboard) {
 			carryClipboards(t, d, here, far)
 		}
 	}
+
+	keysAtOnce(t, d, rec, in.Inject)
 
 	// Full screen: also the keys that the system keeps for itself.
 	keys(kCtrl, kAlt, kShift, kX)
