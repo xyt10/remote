@@ -741,7 +741,14 @@ func realInput(t *testing.T, d *driver, rec *recorder, far *testClipboard) {
 
 	// Game mouse.
 	keys(kCtrl, kAlt, kShift, kM)
+	d.until("the game mouse", func() bool { return d.a.cur.input.rel })
 	click(px, py)
+	d.sync(func() {
+		x, y := ebiten.WindowPosition()
+		cx, cy := ebiten.CursorPosition()
+		t.Logf("game mouse: window at %d,%d, pointer in it at %d,%d, focused %v, dialog %v, streamed %v, locked %v",
+			x, y, cx, cy, ebiten.IsFocused(), d.a.dialog != nil, d.a.cur.streamed, d.a.cur.input.captured)
+	})
 	d.until("the locked pointer", func() bool { return d.a.cur.input.captured })
 	time.Sleep(300 * time.Millisecond)
 	in.Inject(&stream.InputEvent{Type: stream.InputMouseRel, X: 20, Y: 5})
