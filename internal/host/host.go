@@ -119,10 +119,11 @@ func New(node *mesh.Node, cfg Config) (*Host, error) {
 	if path, err := exec.LookPath(cfg.FFmpeg.Path); err == nil {
 		h.hasFF = true
 		h.cfg.FFmpeg.Path = path
-		if cfg.FFmpeg.Encoder == "" || cfg.FFmpeg.Encoder == "auto" {
-			h.cfg.FFmpeg.Encoder = DetectEncoder(path)
-		}
+		h.cfg.FFmpeg.chooseEncoders()
 		cfg.Logf("host: ffmpeg found, H.264 encoder: %s", h.cfg.FFmpeg.Encoder)
+		for codec, e := range h.cfg.FFmpeg.more {
+			cfg.Logf("host: %s encoder: %s", codec, e)
+		}
 	} else {
 		cfg.Logf("host: ffmpeg not found, only the JPEG fallback codec is available")
 	}
@@ -304,7 +305,13 @@ func (h *Host) features() []string {
 
 func (h *Host) codecs() []string {
 	if h.hasFF {
-		return []string{"h264", "jpeg"}
+		c := []string{"h264", "jpeg"}
+		for _, more := range []string{"hevc", "av1"} {
+			if h.cfg.FFmpeg.more[more] != "" {
+				c = append(c, more)
+			}
+		}
+		return c
 	}
 	return []string{"jpeg"}
 }
@@ -570,8 +577,11 @@ func (h *Host) startSession(c *quic.Conn, ctrl *ctrlWriter, name string, m *stre
 	}
 	var video VideoSource
 	var err error
+	if (p.Codec == "hevc" || p.Codec == "av1") && fc.more[p.Codec] == "" {
+		p.Codec = "h264"
+	}
 	switch p.Codec {
-	case "h264":
+	case "h264", "hevc", "av1":
 		if !h.hasFF {
 			return nil, errors.New("h264 needs ffmpeg on the host; use the jpeg codec")
 		}

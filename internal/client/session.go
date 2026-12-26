@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,7 +18,9 @@ import (
 
 // Options say which host to show and how.
 type Options struct {
-	Host    string
+	Host string
+	// Video.Codec can be several with commas, the best first: the first one
+	// that the host has is used.
 	Video   stream.VideoParams
 	Audio   bool
 	Display int
@@ -104,6 +107,7 @@ type Session struct {
 
 	mu     sync.Mutex
 	opts   Options
+	codecs []string // that the host has
 	ctrl   *quic.Stream
 	qc     *quic.Conn
 	stats  sessionStats
@@ -199,9 +203,20 @@ func (s *Session) restart(change func(*Options)) {
 	}
 }
 
+func chooseCodec(wanted string, there []string) string {
+	list := strings.Split(wanted, ",")
+	for _, c := range list {
+		if slices.Contains(there, c) {
+			return c
+		}
+	}
+	return list[len(list)-1] // the host says what is wrong with it
+}
+
 func (s *Session) start() error {
 	s.mu.Lock()
 	o := s.opts
+	o.Video.Codec = chooseCodec(o.Video.Codec, s.codecs)
 	s.mu.Unlock()
 	return s.send(&stream.Msg{Type: stream.MsgStart, Video: &o.Video, Audio: o.Audio, Display: o.Display, LockEnd: o.LockEnd})
 }
@@ -273,6 +288,9 @@ func (s *Session) run() error {
 	if err != nil || hello.Type != stream.MsgHello {
 		return errors.New("bad hello from host")
 	}
+	s.mu.Lock()
+	s.codecs = hello.Codecs
+	s.mu.Unlock()
 	s.event(Event{Kind: EventHello, Hello: hello})
 
 	// Pairing.

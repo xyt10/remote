@@ -120,7 +120,7 @@ const (
 
 // VideoParams are the stream settings the client asks for.
 type VideoParams struct {
-	Codec       string `json:"codec"` // "h264" or "jpeg"
+	Codec       string `json:"codec"` // "h264", "hevc", "av1" or "jpeg"
 	Width       int    `json:"width,omitempty"`
 	Height      int    `json:"height,omitempty"`
 	FPS         int    `json:"fps"`

@@ -248,7 +248,7 @@ func hostFlagSet(o *hostOpts) *flag.FlagSet {
 	o.nf.register(fs, "host", 41641)
 	fs.StringVar(&o.ffmpeg, "ffmpeg", "auto", "ffmpeg 可执行文件；auto = 用内置的，没有时用 PATH 里的")
 	fs.StringVar(&o.capture, "capture", "auto", "画面来源：auto（本机主屏幕）、test（测试图案）或自定义 ffmpeg 输入参数，可用 {fps}")
-	fs.StringVar(&o.encoder, "encoder", "auto", "H.264 编码器：auto、libx264、h264_nvenc、h264_qsv、h264_amf、h264_vaapi、h264_videotoolbox")
+	fs.StringVar(&o.encoder, "encoder", "auto", "编码器：auto（自动检测显卡，支持的话还有 HEVC 和 AV1），或 libx264、h264_nvenc、h264_qsv、h264_amf、h264_vaapi、h264_videotoolbox；每种编码一个，用逗号隔开，比如 h264_nvenc,hevc_nvenc,av1_nvenc")
 	fs.DurationVar(&o.gop, "gop", 4*time.Second, "关键帧间隔（丢包时另会按需重启编码器拿关键帧）")
 	fs.StringVar(&o.audio, "audio", "auto", "声音来源：auto、off、test 或自定义 ffmpeg 输入参数")
 	fs.IntVar(&o.fec, "fec", 20, "前向纠错冗余百分比")

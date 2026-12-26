@@ -639,7 +639,7 @@ func TestRestartStreamMidSession(t *testing.T) {
 	ws.SetReadDeadline(time.Now().Add(20 * time.Second))
 	for frames < 45 { // ~3 s of the test pattern
 		if _, err := next(t, ws, &frames); err != nil {
-			t.Fatal(err)
+			t.Fatalf("%d frames: %v", frames, err)
 		}
 	}
 	send(map[string]any{"type": "display", "display": 1})

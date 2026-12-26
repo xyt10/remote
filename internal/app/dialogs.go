@@ -182,7 +182,7 @@ type settingsDialog struct{}
 var (
 	resolutions = []choice{{"和主机一样", "0x0"}, {"3840 × 2160", "3840x2160"}, {"2560 × 1440", "2560x1440"}, {"1920 × 1080", "1920x1080"}, {"1280 × 720", "1280x720"}}
 	frameRates  = []choice{{"30 帧/秒", "30"}, {"60 帧/秒", "60"}, {"90 帧/秒", "90"}, {"120 帧/秒", "120"}, {"144 帧/秒", "144"}}
-	codecs      = []choice{{"H.264（推荐）", "h264"}, {"JPEG（兼容模式）", "jpeg"}}
+	codecs      = []choice{{"自动（推荐）", "auto"}, {"AV1", "av1"}, {"HEVC（H.265）", "hevc"}, {"H.264", "h264"}, {"JPEG（兼容模式）", "jpeg"}}
 )
 
 func (d *settingsDialog) draw(a *app, u *ui) bool {

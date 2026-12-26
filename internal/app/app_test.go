@@ -312,7 +312,7 @@ func TestWindow(t *testing.T) {
 	serve := func(version string) *host.Host {
 		hctx, stop := context.WithCancel(ctx)
 		h, err := host.New(hostNode, host.Config{
-			StateDir: hostDir, FFmpeg: host.FFmpegConfig{Capture: "test", Encoder: "libx264", GOP: 2 * time.Second},
+			StateDir: hostDir, FFmpeg: host.FFmpegConfig{Capture: "test", Encoder: "libx264,libx265", GOP: 2 * time.Second},
 			Audio: "test", Injector: inj, Logf: t.Logf, Clipboard: far, Version: version, Updated: stop,
 			Update: func(_ context.Context, _ io.Reader, say func(done, total int64)) (string, error) {
 				say(30<<20, 100<<20)
@@ -438,6 +438,20 @@ func TestWindow(t *testing.T) {
 	d.picture("stream-quality")
 	d.click("流畅")
 	d.until("less bits", func() bool { return d.a.cur.used.BitrateKbps == 5000 })
+	// Another codec, and back.
+	if out, _ := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output(); strings.Contains(string(out), " libx265 ") {
+		uses := func(name string) {
+			d.until(name, func() bool { return strings.HasPrefix(d.a.cur.pic.decoder(), name) && d.a.cur.shown > 5 })
+			d.sync(func() { t.Logf("decoder %s, %.1f ms", d.a.cur.pic.decoder(), d.a.cur.pic.took()) })
+		}
+		choose := func(codec string) { d.sync(func() { d.a.set.Codec = codec; d.a.settingsChanged() }) }
+		choose("hevc")
+		uses("HEVC")
+		d.picture("hevc")
+		choose("h264")
+		uses("H.264")
+		choose("auto")
+	}
 	d.feed(input{x: 500, y: 20})
 	d.click("文件")
 	d.see("项。点文件下载")

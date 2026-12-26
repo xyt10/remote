@@ -94,7 +94,7 @@ type Options struct {
 	Simple bool // no graphics card: it has failed before
 }
 
-// New returns a decoder for "h264" or "jpeg".
+// New returns a decoder for "h264", "hevc", "av1" or "jpeg".
 func New(codec string, o Options) (Decoder, error) {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
@@ -102,8 +102,8 @@ func New(codec string, o Options) (Decoder, error) {
 	switch codec {
 	case "jpeg":
 		return jpegDecoder{o.Out}, nil
-	case "h264":
-		d, err := newSystem(o)
+	case "h264", "hevc", "av1":
+		d, err := newSystem(codec, o)
 		if err == nil {
 			return d, nil
 		}
@@ -113,12 +113,12 @@ func New(codec string, o Options) (Decoder, error) {
 		if !errors.Is(err, errNoSystem) {
 			o.Logf("decode: %v; using ffmpeg", err)
 		}
-		return newFFmpeg(o)
+		return newFFmpeg(codec, o)
 	}
 	return nil, fmt.Errorf("unknown codec %q", codec)
 }
 
-var errNoSystem = errors.New("this system brings no H.264 decoder")
+var errNoSystem = errors.New("this system brings no decoder for it")
 
 type jpegDecoder struct{ out func(*Picture) }
 

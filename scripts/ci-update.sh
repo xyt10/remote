@@ -33,6 +33,12 @@ serve_new() {
   (cd "$dir" && { sha256sum "$name" 2>/dev/null || shasum -a 256 "$name"; } | sed 's/\*//' >SHA256SUMS.txt && cat SHA256SUMS.txt)
   $python scripts/ci-release-site.py "$dir" $new "${site#*:}" 2>"$dir/site.log" &
   site_pid=$!
+  for _ in $(seq 60); do
+    curl -s --noproxy '*' -o /dev/null "http://$site/latest" && return 0
+    sleep 0.5
+  done
+  echo "the release site does not start"
+  return 1
 }
 
 host_version() { curl -s --noproxy '*' http://127.0.0.1:47990/api/state | sed -n 's/.*"version":"\([^"]*\)".*/\1/p'; }

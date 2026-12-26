@@ -3,6 +3,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"image/png"
 	"math"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -171,10 +173,18 @@ func (v *view) connect() {
 // want is how the stream should be now.
 func (v *view) want() stream.VideoParams {
 	p := v.a.set.video()
+	p.Codec = v.a.codecs()
 	if k := v.adapt.kbps; k > 0 && !v.a.set.Fixed {
 		p.BitrateKbps = min(p.BitrateKbps, k)
 	}
 	return p
+}
+
+// applyVideo passes changed settings on to the hosts.
+func (a *app) applyVideo() {
+	for _, v := range a.views {
+		v.apply()
+	}
 }
 
 func (v *view) apply() {
@@ -799,9 +809,9 @@ type pictures struct {
 
 func (p *pictures) start(v *view) {
 	p.close()
-	in, stop := make(chan client.Frame, 8), make(chan struct{})
-	p.in, p.stop = in, stop
-	codec, logf := v.used.Codec, v.a.o.Logf
+	input, stop := make(chan client.Frame, 8), make(chan struct{})
+	p.in, p.stop = input, stop
+	logf := v.a.o.Logf
 	ffmpeg := ""
 	if v.a.o.FFmpeg != nil {
 		ffmpeg = v.a.o.FFmpeg()
@@ -816,12 +826,29 @@ func (p *pictures) start(v *view) {
 	go func() {
 		var dec decode.Decoder
 		var began time.Time
-		bad, needKey := 0, true
+		codec, bad, needKey := "", 0, true
+		var in, out atomic.Int32 // frames and pictures of this decoder
+		// giveUp has the host use another codec, if there is one.
+		giveUp := func(codec string, err error) bool {
+			if codec != "hevc" && codec != "av1" {
+				return false
+			}
+			logf("app: %s does not work here: %v", codec, err)
+			v.a.post(func() {
+				if v.a.failed == nil {
+					v.a.failed = map[string]bool{}
+				}
+				v.a.failed[codec] = true
+				v.a.applyVideo()
+			})
+			return true
+		}
 		o := decode.Options{FFmpeg: ffmpeg, Logf: logf, Out: func(pic *decode.Picture) {
 			p.mu.Lock()
 			if p.latest != nil {
 				p.latest.Free()
 			}
+			out.Add(1)
 			p.latest = pic
 			p.ms += (float64(time.Since(began).Microseconds())/1000 - p.ms) * .1
 			p.mu.Unlock()
@@ -837,13 +864,22 @@ func (p *pictures) start(v *view) {
 			select {
 			case <-stop:
 				return
-			case f = <-in:
+			case f = <-input:
 			}
-			kind := "h264"
-			if len(f.Data) > 1 && f.Data[0] == 0xff && f.Data[1] == 0xd8 {
-				kind = "jpeg"
+			if needKey && !f.Key {
+				continue
+			}
+			kind := codec
+			if f.Key {
+				kind = decode.Kind(f.Data)
 			}
 			if dec == nil || kind != codec {
+				if kind != codec {
+					bad, o.Simple = 0, false
+				}
+				codec, needKey = kind, true
+				in.Store(0)
+				out.Store(0)
 				if dec != nil {
 					dec.Close()
 				}
@@ -851,23 +887,28 @@ func (p *pictures) start(v *view) {
 				if dec, err = decode.New(kind, o); err != nil {
 					logf("app: %v", err)
 					dec = nil
-					v.a.post(func() { v.status = "这台电脑不能解码画面：" + err.Error() })
+					if !giveUp(kind, err) {
+						v.a.post(func() { v.status = "这台电脑不能解码画面：" + err.Error() })
+					}
 					time.Sleep(time.Second)
 					continue
 				}
-				codec = kind
 				p.mu.Lock()
 				p.name = dec.Name()
 				p.mu.Unlock()
 			}
-			if needKey && !f.Key {
-				continue
-			}
 			began = time.Now()
-			if err := dec.Decode(f.Data, f.PTS); err != nil {
+			err := dec.Decode(f.Data, f.PTS)
+			if err == nil && in.Add(1) > 60 && out.Load() == 0 {
+				err, bad = errors.New("no pictures come out"), 2
+			}
+			if err != nil {
 				logf("app: decoding: %v", err)
 				needKey = true
 				if bad++; bad > 2 { // start afresh, without the graphics card
+					if o.Simple {
+						giveUp(codec, err)
+					}
 					bad, o.Simple = 0, true
 					dec.Close()
 					dec = nil

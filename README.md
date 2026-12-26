@@ -121,7 +121,8 @@ remote client -control 'http://1.2.3.4:7470#密钥'
 ### 串流（Sunshine 的思路）
 
 - **抓屏 + 编码**交给 ffmpeg 子进程：Linux 用 `x11grab`，Windows 用 DXGI 桌面复制（`ddagrab`），用不了时（没有显卡的虚拟机、远程桌面会话）自动改用 GDI，macOS 用 `avfoundation`；编码器 `-encoder auto` 时依次试 NVENC / QSV / AMF / VAAPI / VideoToolbox，都不行就用 libx264（`ultrafast` + `zerolatency`，无 B 帧）。
-- **零额外延迟的分帧**：让 ffmpeg 输出 FLV 而不是裸 H.264。FLV 每帧带长度，编码器吐出一帧就能立刻发出去；裸流要等下一帧开头才知道上一帧结束，会多一帧延迟。
+- **HEVC 和 AV1**：同样码率下画面更清楚。主机的显卡能编码、看的这台电脑的显卡能解码时自动使用（先 AV1，后 HEVC），否则用 H.264，不用自己选。也可以在设置的"编码"里指定一种；主机不支持指定的那种，或者用起来出错，会自动退回 H.264。实际在用哪一种，看"统计"里的"解码器"。Windows 上系统的 HEVC / AV1 解码器来自微软商店（"HEVC 视频扩展"、"AV1 Video Extension"），很多电脑出厂就有；没有时"自动"会用 H.264，手动指定的话由内置的 ffmpeg 解码。Mac 主机只有 HEVC。浏览器里只有 H.264 和 JPEG。
+- **零额外延迟的分帧**：让 ffmpeg 输出 FLV 而不是裸 H.264（HEVC 和 AV1 用 AVI，道理一样）。FLV 每帧带长度，编码器吐出一帧就能立刻发出去；裸流要等下一帧开头才知道上一帧结束，会多一帧延迟。
 - **前向纠错**：每帧切成 1088 字节的分片，再加 Reed-Solomon 冗余分片（默认 20%，至少 2 片），用 QUIC 不可靠数据报发送。丢几个包也能当场恢复，不用重传。这和 Moonlight/Sunshine 的视频传输方式一样。
 - **关键帧**：一帧实在恢复不了时，客户端不解码后面的残缺画面，而是要一个关键帧。ffmpeg 子进程没法被"命令"出关键帧，所以主机会重启编码器（有频率限制）；另外每 `-gop`（默认 4 秒）也有一个定期关键帧。
 - **声音**：抓系统正在播放的声音，编码成 Opus（10 ms 一包），从 Ogg 里拆出来单独发。Windows 用 WASAPI 回环，Linux 用 PulseAudio/PipeWire 的监视源，macOS 13 起用 ScreenCaptureKit，更早的版本用回环声卡。
@@ -231,7 +232,7 @@ remote wake home-pc
 | `-name` | 主机名 | 在网络里显示的名字 |
 | `-ffmpeg` | `auto` | `auto` 用内置的 ffmpeg，没有内置时用 PATH 里的；也可以写一个 ffmpeg 的路径 |
 | `-capture` | `auto` | `auto` 本机主屏幕；`test` 测试图案；或自定义 ffmpeg 输入参数，比如 `-capture "-f x11grab -framerate {fps} -i :1"`、Windows 上用 `-capture "-f lavfi -i ddagrab=framerate={fps},hwdownload,format=bgra"` |
-| `-encoder` | `auto` | `libx264`、`h264_nvenc`、`h264_qsv`、`h264_amf`、`h264_vaapi`、`h264_videotoolbox` |
+| `-encoder` | `auto` | `libx264`、`h264_nvenc`、`h264_qsv`、`h264_amf`、`h264_vaapi`、`h264_videotoolbox`。自己指定时，HEVC 和 AV1 也要写上才有，用逗号隔开，比如 `h264_nvenc,hevc_nvenc,av1_nvenc` |
 | `-audio` | `auto` | `auto`（抓系统正在播放的声音，见下面各平台说明）、`off`、`test`，或自定义 ffmpeg 输入参数 |
 | `-gop` | `4s` | 定期关键帧间隔 |
 | `-fec` | `20` | FEC 冗余百分比；网络差就调大 |
@@ -278,7 +279,7 @@ remote wake home-pc
 | | 剪贴板 | 文件传输 | 选择显示器 | 锁定屏幕 | 隐私屏 | 睡眠、重启、关机 |
 |---|---|---|---|---|---|---|
 | Windows | ✅ 系统剪贴板 API | ✅ | ✅ 按 DXGI 输出编号（第二块显卡上的屏幕用 gdigrab） | ✅ | ✅ Windows 10 2004 起 | ✅ |
-| macOS | ✅ pbcopy / pbpaste | ✅ | ✅ | ✅ | ✅ | ✅ 重启和关机第一次要在屏幕上允许 |
+| macOS | ✅ 系统剪贴板 API | ✅ | ✅ | ✅ | ✅ | ✅ 重启和关机第一次要在屏幕上允许 |
 | Linux (X11) | ✅ 需装 `xclip` 或 `xsel` | ✅ | ✅ | ✅ | ❌ | ✅ systemd |
 | Linux (Wayland) | ✅ 需装 `wl-clipboard` | ✅ | 需自定义 `-capture` | ✅ | ❌ | ✅ systemd |
 
@@ -411,7 +412,7 @@ Actions → Release → Run workflow，在 `main` 上填版本号（如 `0.2.0`�
 
 ## 还没做的
 
-- HEVC / AV1、HDR。
+- HDR、4:4:4 色彩。
 - 手柄震动回传。
 - 路由器端口映射（UPnP / NAT-PMP）和多中继选择；两边都是对称型 NAT 时只能走中继。
 - 手机和平板上的 App。
