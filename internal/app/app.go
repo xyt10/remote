@@ -39,7 +39,7 @@ type settings struct {
 	FPS      string         `json:"fps"`
 	Bitrate  int            `json:"bitrate"` // Mbps
 	Codec    string         `json:"codec"`
-	Rev      int            `json:"rev"` // of these settings, see loadSettings
+	Rev      int            `json:"rev"` // of these settings: 0 is from before there was "auto"
 	Audio    bool           `json:"audio"`
 	RelMouse bool           `json:"relmouse"`
 	Fixed    bool           `json:"fixed"`              // no adapting of the bit rate

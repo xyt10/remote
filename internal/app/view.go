@@ -828,6 +828,7 @@ func (p *pictures) start(v *view) {
 		var began time.Time
 		codec, bad, needKey := "", 0, true
 		var in, out atomic.Int32 // frames and pictures of this decoder
+		var opened time.Time
 		// giveUp has the host use another codec, if there is one.
 		giveUp := func(codec string, err error) bool {
 			if codec != "hevc" && codec != "av1" {
@@ -878,6 +879,7 @@ func (p *pictures) start(v *view) {
 					bad, o.Simple = 0, false
 				}
 				codec, needKey = kind, true
+				opened = time.Now()
 				in.Store(0)
 				out.Store(0)
 				if dec != nil {
@@ -899,7 +901,7 @@ func (p *pictures) start(v *view) {
 			}
 			began = time.Now()
 			err := dec.Decode(f.Data, f.PTS)
-			if err == nil && in.Add(1) > 60 && out.Load() == 0 {
+			if err == nil && in.Add(1) > 60 && out.Load() == 0 && time.Since(opened) > 5*time.Second {
 				err, bad = errors.New("no pictures come out"), 2
 			}
 			if err != nil {

@@ -24,6 +24,13 @@ func (c *Client) GetClip(ctx context.Context, host string, n *ClipNews, base str
 	if err != nil {
 		return clip.Content{}, err
 	}
+	// Not more than what was announced, which somebody agreed to.
+	left := n.Size
+	for _, e := range res.Entries {
+		if left -= e.Size; e.Size < 0 || left < 0 {
+			return clip.Content{}, errors.New("the host sends more than it said")
+		}
+	}
 	return clip.Receive(io.TeeReader(s, counter(say)), res.Kind, res.Entries, base)
 }
 

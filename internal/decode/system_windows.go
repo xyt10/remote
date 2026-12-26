@@ -109,8 +109,8 @@ func create(what string, p *windows.LazyProc, args ...uintptr) error {
 var mfOnce = sync.OnceValue(func() error { return create("MFStartup", mfStartup, 0x20070, 1) })
 
 // mfDecoder is a decoder of Media Foundation. Those for HEVC and AV1 come
-// from the Microsoft Store; many computers have them from the start. All calls are made on one
-// thread.
+// from the Microsoft Store; many computers have them from the start. All
+// calls are made on one thread.
 type mfDecoder struct {
 	codec string
 	o     Options
