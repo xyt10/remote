@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
-	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -113,7 +112,6 @@ var mfOnce = sync.OnceValue(func() error { return create("MFStartup", mfStartup,
 // from the Microsoft Store; many computers have them from the start. All
 // calls are made on one thread.
 type mfDecoder struct {
-	tweak string // for a test
 	codec string
 	o     Options
 	name  string
@@ -264,7 +262,6 @@ func (d *mfDecoder) open(hardware bool) error {
 	if err := attrs.try("low latency", 21, uintptr(unsafe.Pointer(attrLowLatency)), 1); err != nil && d.codec == "h264" {
 		return err
 	}
-	d.tweaks()
 	if hardware {
 		if err := d.openDevice(attrs); err != nil {
 			return err
@@ -395,8 +392,8 @@ func (d *mfDecoder) Decode(data []byte, pts int64) error {
 		if d.codec == "av1" {
 			data = withoutDelimiter(data)
 		}
-		if d.codec == "hevc" && strings.Contains(d.tweak, "aud") {
-			data = append(data[:len(data):len(data)], 0, 0, 0, 1, 0x46, 1, 0x50)
+		if d.codec == "hevc" {
+			data = delimiterLast(data)
 		}
 		check := d.hardware && key && d.out == 0
 		var first *Picture
@@ -624,31 +621,4 @@ func (d *mfDecoder) Close() {
 	d.on(func() error { d.close(); return nil })
 	close(d.calls)
 	<-d.done
-}
-
-type variant struct {
-	vt      uint16
-	_       [3]uint16
-	val, _2 uint64
-}
-
-func (d *mfDecoder) tweaks() {
-	if d.tweak == "" {
-		return
-	}
-	var api com
-	if err := d.mft.try("ICodecAPI", 0, uintptr(unsafe.Pointer(guid(0x901DB4C7, 0x31CE, 0x41A2, 0x85, 0xDC, 0x8F, 0xA0, 0xBF, 0x41, 0xB8, 0xDA))), uintptr(unsafe.Pointer(&api))); err != nil {
-		d.o.Logf("%v", err)
-		return
-	}
-	defer api.release()
-	set := func(name string, id *windows.GUID, vt uint16, v uint64) {
-		if strings.Contains(d.tweak, name) {
-			x := &variant{vt: vt, val: v}
-			d.o.Logf("%s: supported %#x, set %v", name, api.call(3, uintptr(unsafe.Pointer(id))), api.try("SetValue", 9, uintptr(unsafe.Pointer(id)), uintptr(unsafe.Pointer(x))))
-		}
-	}
-	set("lowint", attrLowLatency, 19, 1)
-	set("lowbool", attrLowLatency, 11, 0xffff)
-	set("threads", guid(0x9561C3E8, 0xEA9E, 0x4435, 0x9B, 0x1E, 0xA9, 0x3E, 0x69, 0x18, 0x94, 0xD8), 19, 1)
 }

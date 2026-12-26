@@ -118,8 +118,10 @@ func testVideo(t *testing.T, codec string) {
 			var d Decoder
 			var err error
 			if which == "system" {
+				// Windows is asked for them only with a graphics card.
+				o.Simple = runtime.GOOS == "windows" && codec != "h264"
 				d, err = newSystem(codec, o)
-				if errors.Is(err, errNoSystem) || err != nil && codec != "h264" && runtime.GOOS == "windows" { // only with a graphics card
+				if errors.Is(err, errNoSystem) {
 					t.Skip(err)
 				}
 			} else {
@@ -234,3 +236,16 @@ func TestParseDamaged(t *testing.T) {
 }
 
 func TestHardware(t *testing.T) { t.Logf("the graphics card decodes %q", Hardware()) }
+
+func TestDelimiterLast(t *testing.T) {
+	const picture, end = "\x00\x00\x01\x26\x01abc", "\x00\x00\x00\x01\x46\x01\x50"
+	for _, in := range []string{picture, "\x00\x00\x00\x01\x46\x01\x50" + picture, "\x00\x00\x01\x46\x01\x50" + picture} {
+		data := append(make([]byte, 0, 100), in...)
+		if got := string(delimiterLast(data)); got != picture+end {
+			t.Errorf("%q: %q", in, got)
+		}
+		if string(data[:len(in)]) != in || data[:len(in)+1][len(in)] != 0 {
+			t.Errorf("%q was changed", in)
+		}
+	}
+}

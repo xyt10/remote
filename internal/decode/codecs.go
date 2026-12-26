@@ -251,3 +251,18 @@ func codecName(codec string) string {
 // withoutDelimiter is an AV1 frame as it is in a file, where nothing marks
 // its start.
 func withoutDelimiter(b []byte) []byte { return bytes.TrimPrefix(b, []byte{0x12, 0}) }
+
+// delimiterLast ends an HEVC picture with the delimiter that would open the
+// next one. The decoder of Windows gives a picture only when it knows that
+// nothing more belongs to it: otherwise it would be one behind.
+func delimiterLast(b []byte) []byte {
+	for _, code := range [][]byte{{0, 0, 0, 1, 0x46, 1}, {0, 0, 1, 0x46, 1}} {
+		if bytes.HasPrefix(b, code) { // one of the encoder's: two in a row would be odd
+			if i := bytes.Index(b[len(code):], []byte{0, 0, 1}); i >= 0 {
+				b = b[len(code)+i:]
+			}
+			break
+		}
+	}
+	return append(b[:len(b):len(b)], 0, 0, 0, 1, 0x46, 1, 0x50)
+}
