@@ -876,7 +876,7 @@ func (p *pictures) start(v *view) {
 			}
 			if dec == nil || kind != codec {
 				if kind != codec {
-					bad, o.Simple = 0, false
+					bad, o.Simple, o.NoSystem = 0, false, false
 				}
 				codec, needKey = kind, true
 				opened = time.Now()
@@ -907,11 +907,18 @@ func (p *pictures) start(v *view) {
 			if err != nil {
 				logf("app: decoding: %v", err)
 				needKey = true
-				if bad++; bad > 2 || errors.Is(err, decode.ErrLate) { // start afresh, without the graphics card
-					if o.Simple {
+				if bad++; bad > 2 || errors.Is(err, decode.ErrLate) {
+					// Start afresh: with ffmpeg, then without the graphics
+					// card, then with another codec.
+					switch {
+					case !o.NoSystem && codec != "h264":
+						o.NoSystem = true
+					case !o.Simple:
+						o.Simple = true
+					default:
 						giveUp(codec, err)
 					}
-					bad, o.Simple = 0, true
+					bad = 0
 					dec.Close()
 					dec = nil
 				}

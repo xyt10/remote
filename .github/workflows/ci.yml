@@ -160,7 +160,7 @@ jobs:
         env:
           REMOTE_DESKTOP_TEST: "1"
           REMOTE_TEST_WINDOW: ${{ github.workspace }}/desktop-out
-        run: go test ${{ matrix.os == 'windows-latest' && '-race' || '' }} -count=1 -v -timeout 8m ./internal/app
+        run: go test ${{ matrix.os == 'windows-latest' && '-race' || '' }} -count=1 -v -timeout 8m ./internal/decode ./internal/app
       # A program started from Explorer has a console of its own, and so has
       # this one: it has to give way to the window, and closing that ends all.
       - name: Double click (Windows)
