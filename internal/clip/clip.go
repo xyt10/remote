@@ -31,6 +31,7 @@ type Content struct {
 // Limits. The list of the files has to fit into one message.
 const (
 	MaxImage   = 64 << 20
+	maxPixels  = 128 << 20 // three 8K monitors side by side fit
 	maxEntries = 3000
 	maxNames   = 600 << 10
 )
@@ -81,8 +82,8 @@ func Pack(c Content) (*Set, error) {
 	switch c.Kind() {
 	case stream.ClipImage:
 		n := int64(len(c.Image))
-		if n > MaxImage {
-			return nil, errors.New("the picture is too big")
+		if n > MaxImage || !goodImage(c.Image) {
+			return nil, errors.New("the picture is too big or damaged")
 		}
 		return &Set{Kind: stream.ClipImage, Entries: []stream.FileEntry{{Name: "image.png", Size: n}}, Size: n, Count: 1, image: c.Image}, nil
 	case stream.ClipFiles:
@@ -174,6 +175,13 @@ func sendFile(w io.Writer, path string, size int64) error {
 		return err
 	}
 	defer f.Close()
+	// The other side expects the size of when it was copied. Before the
+	// first byte, so that it does not take a part for the whole.
+	if st, err := f.Stat(); err != nil {
+		return err
+	} else if st.Size() != size {
+		return fmt.Errorf("%s has changed since it was copied: %d bytes, not %d", filepath.Base(path), st.Size(), size)
+	}
 	if n, err := io.CopyN(w, f, size); err == io.EOF {
 		return fmt.Errorf("%s has become shorter: %d of %d bytes", filepath.Base(path), n, size)
 	} else if err != nil {
@@ -197,6 +205,13 @@ func cleanName(name string) string {
 	return name
 }
 
+// goodImage tells whether b is a PNG that can be unpacked without using up
+// the memory: a small file can hold a huge picture.
+func goodImage(b []byte) bool {
+	p, err := png.DecodeConfig(bytes.NewReader(b))
+	return err == nil && int64(p.Width)*int64(p.Height) <= maxPixels
+}
+
 // Receive reads what Send wrote for these entries. Files go to a folder of
 // their own in base, where only the last few are kept.
 func Receive(r io.Reader, kind string, entries []stream.FileEntry, base string) (c Content, err error) {
@@ -208,7 +223,7 @@ func Receive(r io.Reader, kind string, entries []stream.FileEntry, base string) 
 		if err != nil {
 			return c, err
 		}
-		if _, err := png.DecodeConfig(bytes.NewReader(b)); err != nil || int64(len(b)) != entries[0].Size {
+		if int64(len(b)) != entries[0].Size || !goodImage(b) {
 			return c, errors.New("bad picture")
 		}
 		return Content{Image: b}, nil

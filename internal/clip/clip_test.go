@@ -2,6 +2,8 @@ package clip
 
 import (
 	"bytes"
+	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"image/png"
 	"os"
@@ -138,5 +140,44 @@ func TestReceiveHostile(t *testing.T) {
 	}
 	if after, _ := os.ReadDir(base); len(after) > len(before) {
 		t.Error("half a file is left")
+	}
+}
+
+// What was copied has to arrive whole or not at all.
+func TestChangedFile(t *testing.T) {
+	for _, now := range []string{"longer than before", "short"} {
+		p := write(t, filepath.Join(t.TempDir(), "log.txt"), "before it")
+		s, err := Pack(Content{Files: []string{p}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, p, now)
+		var b bytes.Buffer
+		if err := s.Send(&b); err == nil {
+			t.Errorf("%q was sent", now)
+		}
+		if got, err := Receive(&b, s.Kind, s.Entries, t.TempDir()); err == nil {
+			t.Errorf("%q arrived: %v", now, got)
+		}
+	}
+}
+
+// A small PNG can say that it is huge.
+func TestHugeImage(t *testing.T) {
+	var b bytes.Buffer
+	png.Encode(&b, image.NewGray(image.Rect(0, 0, 8, 8)))
+	huge := b.Bytes()
+	binary.BigEndian.PutUint32(huge[16:], 60000)
+	binary.BigEndian.PutUint32(huge[20:], 60000)
+	binary.BigEndian.PutUint32(huge[29:], crc32.ChecksumIEEE(huge[12:29]))
+	if p, err := png.DecodeConfig(bytes.NewReader(huge)); err != nil || p.Width != 60000 {
+		t.Fatal(p, err)
+	}
+	if _, err := Pack(Content{Image: huge}); err == nil {
+		t.Error("it would be sent")
+	}
+	entries := []stream.FileEntry{{Name: "image.png", Size: int64(len(huge))}}
+	if _, err := Receive(bytes.NewReader(huge), stream.ClipImage, entries, t.TempDir()); err == nil {
+		t.Error("it was taken")
 	}
 }
