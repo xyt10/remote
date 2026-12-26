@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/xyt10/remote/internal/update"
 )
 
 // The home page: this computer on the left, the others on the right.
@@ -184,6 +186,21 @@ func (a *app) thisComputer(u *ui, x, y, w float64) float64 {
 		}
 		y += btnHeight + 10
 	} else {
+		if update.Newer(a.o.Version, s.Version) {
+			has := "更早的版本"
+			if s.Version != "" {
+				has = " " + s.Version
+			}
+			y += u.para("后台运行的主机还是"+has+"，这个窗口是 "+strings.TrimPrefix(a.o.Version, "v")+"。", x, y, w, styleText, u.muted) + 2
+			label := "重新安装主机"
+			if busy != "" {
+				label = busy
+			}
+			if _, ok := u.linkText("reinstall", label, x, y, styleText); ok && busy == "" {
+				a.install()
+			}
+			y += 24 + 18
+		}
 		u.text("访问密码", x, y, styleBold, u.ink)
 		y += 26
 		say, does := "没有设置。设了以后，第一次连接可以输密码，不用有人在这边看 PIN。", "设置密码"
@@ -374,6 +391,9 @@ func (a *app) cardMenu(p peer, canWake bool) {
 	}
 	if canWake {
 		items = append(items, menuItem{label: "开机或唤醒", do: func() { a.wakePeer(p) }})
+	}
+	if p.Online {
+		items = append(items, menuItem{label: "更新…", do: a.askUpdates})
 	}
 	items = append(items, menuItem{label: "改名…", line: len(items) > 0, do: func() {
 		a.dialog = &askDialog{title: "给 " + p.Name + " 起个名字", text: "只在这台电脑上这样显示。留空就用它原来的名字。", ok: "保存", input: true, value: a.set.Titles[p.Name],

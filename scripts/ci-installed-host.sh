@@ -7,7 +7,9 @@ exe=./remote-bin
 [ "$RUNNER_OS" = Windows ] && exe=./remote-bin.exe
 # The release build: ffmpeg and the drivers come out of the program.
 scripts/deps.sh "$(go env GOOS)" "$(go env GOARCH)" internal/bundle/assets || exit 1
-CGO_ENABLED=0 go build -tags bundle -o "$exe" ./cmd/remote || exit 1
+# It is an old one, though, and updates itself once it is installed.
+. scripts/ci-update.sh
+build_old "$exe" -tags bundle || exit 1
 "$exe" coord -listen 127.0.0.1:7470 -authkey "$REMOTE_AUTHKEY" -state "$RUNNER_TEMP/coord" &
 sleep 2
 # Settings as on a computer that cannot be woken yet.
@@ -39,8 +41,12 @@ if [ "$RUNNER_OS" = macOS ]; then
   # would take that for a no, ask again, and so undo what is set here.
   pid=$(launchctl list | awk '$3 == "com.remote.host" { print $1 }')
   kill -STOP "$pid"
+  # Like System Settings, note which program the permission is for.
+  codesign -d -r- ~/Applications/Remote.app 2>/dev/null | sed -n 's/^.*designated => //p' | tee /dev/stderr | csreq -r- -b "$RUNNER_TEMP/identity"
+  identity=$(xxd -p "$RUNNER_TEMP/identity" | tr -d '\n')
+  [ -n "$identity" ] || { echo "no identity"; failed=1; }
   for s in kTCCServiceScreenCapture kTCCServiceAccessibility; do
-    sudo sqlite3 "$db" "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags) values ('$s', 'io.github.xyt10.remote', 0, 2, 4, 1, 0, 'UNUSED', 0)"
+    sudo sqlite3 "$db" "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, indirect_object_identifier_type, indirect_object_identifier, flags) values ('$s', 'io.github.xyt10.remote', 0, 2, 4, 1, X'$identity', 0, 'UNUSED', 0)"
   done
   sudo killall tccd
   sleep 2
@@ -48,6 +54,24 @@ if [ "$RUNNER_OS" = macOS ]; then
   for _ in $(seq 20); do grep -q 重新启动以生效 "$log" && break; sleep 1; done
   sleep 5
   sudo sqlite3 "$db" "select service, client, client_type, auth_value from access where client like '%remote%'"
+fi
+echo "== update"
+# The program in use here and the host in the background. What follows is
+# done with the new version; on a Mac with the permissions given to the old.
+serve_new "$RUNNER_TEMP/site" -tags bundle || failed=1
+echo "host: $(host_version)"
+"$exe" update || failed=1
+"$exe" version | head -1
+[ "$("$exe" version | head -1 | tr -d '\r')" = $new ] || { echo "the program was not updated"; failed=1; }
+wait_version $new || failed=1
+if [ "$RUNNER_OS" = macOS ]; then
+  codesign -d -r- ~/Applications/Remote.app
+  ls -A ~/Applications
+  sleep 5
+  asked=$(grep -c '没有「屏幕录制」权限' "$log")
+  [ "$asked" = 1 ] || { echo "asked for permission $asked times"; failed=1; }
+else
+  ls -A "/c/Program Files/Remote"
 fi
 # A password this script knows, for unlocking the screen from afar (the
 # machine and its user are thrown away after the run).
@@ -123,6 +147,6 @@ if [ "$RUNNER_OS" = Windows ]; then
 elif [ "$(womp)" = 1 ]; then
   echo "wake for network access was not put back"; result=1
 fi
-kill %1
+kill %1 $site_pid
 [ -n "${failed:-}" ] && result=1
 exit $result

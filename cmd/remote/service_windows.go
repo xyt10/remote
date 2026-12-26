@@ -625,6 +625,13 @@ func supervise(ctx context.Context) {
 				var code uint32
 				windows.GetExitCodeProcess(w.process, &code)
 				log.Printf("service: host ended (exit code %d)", code)
+				if code == exitUpdated {
+					// This process runs the old program. Ending without a
+					// word makes Windows start the service again, with the
+					// new one (see SetRecoveryActions).
+					log.Print("service: updated, starting again")
+					os.Exit(1)
+				}
 				if time.Since(start) > time.Minute {
 					backoff = time.Second
 				}
@@ -753,6 +760,5 @@ func runServiceWorker(ctx context.Context) error {
 		}()
 	}
 	args = append(args, "-state="+state)
-	keepRunning(ctx, "host", func() error { return runHost(ctx, args) })
-	return nil
+	return keepRunning(ctx, "host", func() error { return runHost(ctx, args) })
 }

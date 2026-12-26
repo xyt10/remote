@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,11 +18,16 @@ import (
 
 // Options say which host to show and how.
 type Options struct {
-	Host    string
+	Host string
+	// Video.Codec can be several with commas, the best first: the first one
+	// that the host has is used.
 	Video   stream.VideoParams
 	Audio   bool
 	Display int
 	LockEnd bool // the host locks its screen when the session is over
+	// ClipData: tell when there is a picture or files on the host's
+	// clipboard, see GetClip.
+	ClipData bool
 }
 
 // EventKind is what happened in a session.
@@ -50,6 +56,15 @@ type Event struct {
 	Text   string
 	Notice string
 	Stats  Stats
+	Clip   *ClipNews // clipboard: not text but this
+}
+
+// ClipNews tells of a picture or files on the host's clipboard.
+type ClipNews struct {
+	ID    int64
+	Kind  string // stream.ClipImage or stream.ClipFiles
+	Size  int64
+	Count int // files and folders that were selected
 }
 
 // Stats describe the last second.
@@ -92,6 +107,7 @@ type Session struct {
 
 	mu     sync.Mutex
 	opts   Options
+	codecs []string // that the host has
 	ctrl   *quic.Stream
 	qc     *quic.Conn
 	stats  sessionStats
@@ -187,9 +203,20 @@ func (s *Session) restart(change func(*Options)) {
 	}
 }
 
+func chooseCodec(wanted string, there []string) string {
+	list := strings.Split(wanted, ",")
+	for _, c := range list {
+		if slices.Contains(there, c) {
+			return c
+		}
+	}
+	return list[len(list)-1] // the host says what is wrong with it
+}
+
 func (s *Session) start() error {
 	s.mu.Lock()
 	o := s.opts
+	o.Video.Codec = chooseCodec(o.Video.Codec, s.codecs)
 	s.mu.Unlock()
 	return s.send(&stream.Msg{Type: stream.MsgStart, Video: &o.Video, Audio: o.Audio, Display: o.Display, LockEnd: o.LockEnd})
 }
@@ -248,7 +275,11 @@ func (s *Session) run() error {
 	s.mu.Lock()
 	s.ctrl, s.qc = ctrl, qc
 	s.mu.Unlock()
-	if err := s.send(&stream.Msg{Type: stream.MsgHello, Name: node.Self().Name, Version: stream.Version}); err != nil {
+	first := &stream.Msg{Type: stream.MsgHello, Name: node.Self().Name, Version: stream.Version}
+	if s.opts.ClipData {
+		first.Features = []string{stream.FeatureClipData}
+	}
+	if err := s.send(first); err != nil {
 		return err
 	}
 	stop := context.AfterFunc(ctx, func() { ctrl.CancelRead(0) })
@@ -257,6 +288,9 @@ func (s *Session) run() error {
 	if err != nil || hello.Type != stream.MsgHello {
 		return errors.New("bad hello from host")
 	}
+	s.mu.Lock()
+	s.codecs = hello.Codecs
+	s.mu.Unlock()
 	s.event(Event{Kind: EventHello, Hello: hello})
 
 	// Pairing.
@@ -342,7 +376,11 @@ func (s *Session) run() error {
 		case stream.MsgPong:
 			s.stats.setRTT(time.Since(time.Unix(0, m.T)))
 		case stream.MsgClipboard:
-			s.event(Event{Kind: EventClipboard, Text: m.Text})
+			e := Event{Kind: EventClipboard, Text: m.Text}
+			if m.Kind != "" {
+				e.Clip = &ClipNews{ID: m.T, Kind: m.Kind, Size: m.Size, Count: m.Count}
+			}
+			s.event(e)
 		case stream.MsgNotice:
 			s.event(Event{Kind: EventNotice, Notice: m.Action, Text: m.Text})
 		case stream.MsgError:

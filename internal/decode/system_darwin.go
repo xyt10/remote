@@ -19,6 +19,8 @@ var (
 	vtOnce sync.Once
 	vtErr  error
 
+	cmFormatFromHEVC func(alloc uintptr, n uintptr, sets *unsafe.Pointer, sizes *uintptr, nalLen int32, extensions uintptr, out *uintptr) int32
+	vtHardware       func(codec uint32) bool
 	cmFormatFromH264 func(alloc uintptr, n uintptr, sets *unsafe.Pointer, sizes *uintptr, nalLen int32, out *uintptr) int32
 	cmBlockBuffer    func(alloc uintptr, mem unsafe.Pointer, size uintptr, memAlloc uintptr, src unsafe.Pointer, off, n uintptr, flags uint32, out *uintptr) int32
 	cmBlockReplace   func(src unsafe.Pointer, buf uintptr, off, n uintptr) int32
@@ -72,6 +74,7 @@ func loadVT() error {
 		cf, cm, cv, vt := open("CoreFoundation"), open("CoreMedia"), open("CoreVideo"), open("VideoToolbox")
 		for name, f := range map[string]any{
 			"CMVideoFormatDescriptionCreateFromH264ParameterSets": &cmFormatFromH264,
+			"CMVideoFormatDescriptionCreateFromHEVCParameterSets": &cmFormatFromHEVC,
 			"CMBlockBufferCreateWithMemoryBlock":                  &cmBlockBuffer,
 			"CMBlockBufferReplaceDataBytes":                       &cmBlockReplace,
 			"CMSampleBufferCreateReady":                           &cmSampleReady,
@@ -83,6 +86,7 @@ func loadVT() error {
 			"VTDecompressionSessionDecodeFrame":               &vtDecode,
 			"VTDecompressionSessionWaitForAsynchronousFrames": &vtWait,
 			"VTDecompressionSessionInvalidate":                &vtInvalidate,
+			"VTIsHardwareDecodeSupported":                     &vtHardware,
 			"VTSessionSetProperty":                            &vtSetProperty,
 		} {
 			purego.RegisterLibFunc(f, vt, name)
@@ -121,6 +125,7 @@ func loadVT() error {
 // vtDecoder decodes with VideoToolbox. Decode returns when the picture has
 // been delivered.
 type vtDecoder struct {
+	codec   string
 	o       Options
 	id      uintptr
 	sets    []byte // the parameter sets in use
@@ -131,11 +136,23 @@ type vtDecoder struct {
 	err     error
 }
 
-func newSystem(o Options) (Decoder, error) {
+// Hardware lists the codecs beyond H.264 that the graphics card decodes, the
+// best first.
+func Hardware() []string {
+	if loadVT() == nil && vtHardware('h'<<24|'v'<<16|'c'<<8|'1') {
+		return []string{"hevc"}
+	}
+	return nil
+}
+
+func newSystem(codec string, o Options) (Decoder, error) {
+	if codec == "av1" {
+		return nil, errNoSystem // only the newest Macs have one
+	}
 	if err := loadVT(); err != nil {
 		return nil, err
 	}
-	d := &vtDecoder{o: o}
+	d := &vtDecoder{codec: codec, o: o}
 	vtMu.Lock()
 	vtNext++
 	d.id = vtNext
@@ -144,7 +161,7 @@ func newSystem(o Options) (Decoder, error) {
 	return d, nil
 }
 
-func (d *vtDecoder) Name() string { return "H.264, VideoToolbox" }
+func (d *vtDecoder) Name() string { return codecName(d.codec) + ", VideoToolbox" }
 
 func (d *vtDecoder) output(status int32, image uintptr) {
 	if status != 0 || image == 0 {
@@ -185,8 +202,13 @@ func (d *vtDecoder) Decode(data []byte, pts int64) error {
 		if len(n) == 0 {
 			return
 		}
-		switch n[0] & 0x1f {
-		case 7, 8:
+		t := n[0] & 0x1f
+		if d.codec == "hevc" {
+			t = n[0] >> 1 & 0x3f
+			t = map[byte]byte{32: 7, 33: 7, 34: 7, 35: 9}[t]
+		}
+		switch t {
+		case 7, 8: // parameter sets
 			sets = append(sets, n)
 		case 9: // delimiter
 		default:
@@ -197,7 +219,7 @@ func (d *vtDecoder) Decode(data []byte, pts int64) error {
 	if len(sets) >= 2 {
 		if all := bytes.Join(sets, []byte{0, 0, 1}); d.session == 0 || !bytes.Equal(all, d.sets) {
 			d.end()
-			d.sps, _ = ParseSPS(data)
+			d.sps, _ = parse(d.codec, data)
 			if err := d.begin(sets); err != nil {
 				return err
 			}
@@ -241,7 +263,13 @@ func (d *vtDecoder) begin(sets [][]byte) error {
 		pin.Pin(&s[0])
 		ptrs[i], sizes[i] = unsafe.Pointer(&s[0]), uintptr(len(s))
 	}
-	if r := cmFormatFromH264(0, uintptr(len(sets)), &ptrs[0], &sizes[0], 4, &d.format); r != 0 {
+	var r int32
+	if d.codec == "hevc" {
+		r = cmFormatFromHEVC(0, uintptr(len(sets)), &ptrs[0], &sizes[0], 4, 0, &d.format)
+	} else {
+		r = cmFormatFromH264(0, uintptr(len(sets)), &ptrs[0], &sizes[0], 4, &d.format)
+	}
+	if r != 0 {
 		return fmt.Errorf("CMVideoFormatDescriptionCreate: %d", r)
 	}
 	kind := int32('4'<<24 | '2'<<16 | '0'<<8 | 'v')

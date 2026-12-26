@@ -65,10 +65,11 @@ type VideoSource interface {
 type FFmpegConfig struct {
 	Path    string        // ffmpeg binary
 	Capture string        // "auto", "test" or raw ffmpeg input arguments
-	Encoder string        // ffmpeg H.264 encoder name, or "auto"
+	Encoder string        // ffmpeg encoder name, or "auto"; several with commas, one for each codec
 	GOP     time.Duration // keyframe interval
 	Logf    func(string, ...any)
 
+	more   map[string]string // encoders for "hevc" and "av1", if there are any
 	disp   *display          // monitor to capture (nil: default)
 	gdi    bool              // Windows: Desktop Duplication does not work here, use GDI
 	notice func(code string) // tells the client why the picture stands still (nil: nobody listens)
@@ -168,7 +169,7 @@ func hasFilter(ffmpeg, name string) bool {
 	return found
 }
 
-// encoderArgs returns low latency settings for an ffmpeg H.264 encoder.
+// encoderArgs returns low latency settings for an ffmpeg encoder.
 func encoderArgs(enc string, p stream.VideoParams, gop int) (pre, post []string) {
 	kbps := strconv.Itoa(p.BitrateKbps) + "k"
 	buf := strconv.Itoa(max(p.BitrateKbps*2/max(p.FPS, 1), 50)) + "k" // ~2 frames of buffer
@@ -177,20 +178,36 @@ func encoderArgs(enc string, p stream.VideoParams, gop int) (pre, post []string)
 	scale := scaleFilter(p) + "scale=out_color_matrix=bt709:out_range=tv,"
 	vf := scale + "format=yuv420p"
 	switch enc {
-	case "h264_nvenc":
+	case "h264_nvenc", "hevc_nvenc", "av1_nvenc":
 		post = []string{"-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-rc", "cbr", "-delay", "0"}
 	case "h264_qsv":
 		post = []string{"-preset", "veryfast", "-async_depth", "1", "-look_ahead", "0"}
 		vf = scale + "format=nv12"
+	case "hevc_qsv", "av1_qsv":
+		post = []string{"-preset", "veryfast", "-async_depth", "1"}
+		vf = scale + "format=nv12"
+	case "hevc_amf", "av1_amf":
+		post = []string{"-usage", "ultralowlatency", "-quality", "speed", "-rc", "cbr", "-async_depth", "1"}
+	case "hevc_vaapi", "av1_vaapi":
+		pre = []string{"-vaapi_device", "/dev/dri/renderD128"}
+		post = []string{"-async_depth", "1"}
+		vf = scale + "format=nv12,hwupload"
+	case "libx265":
+		post = []string{"-preset", "ultrafast", "-tune", "zerolatency", "-x265-params", "log-level=error:scenecut=0"}
+	case "libaom-av1":
+		post = []string{"-usage", "realtime", "-cpu-used", "8", "-lag-in-frames", "0", "-row-mt", "1"}
 	case "h264_amf":
 		post = []string{"-usage", "ultralowlatency", "-quality", "speed", "-rc", "cbr"}
-	case "h264_videotoolbox":
+	case "h264_videotoolbox", "hevc_videotoolbox":
 		post = []string{"-realtime", "1", "-prio_speed", "1"}
 		vf = scale + "format=nv12"
 	case "h264_vaapi":
 		pre = []string{"-vaapi_device", "/dev/dri/renderD128"}
 		vf = scale + "format=nv12,hwupload"
-	default: // libx264
+	default:
+		if codecOf(enc) != "h264" {
+			break // as its name says, with the settings it has
+		}
 		enc = "libx264"
 		post = []string{"-preset", "ultrafast", "-tune", "zerolatency", "-x264-params", "nal-hrd=cbr:force-cfr=1"}
 	}
@@ -221,27 +238,80 @@ func DetectEncoder(ffmpeg string) string {
 		cands = []string{"h264_nvenc", "h264_vaapi", "h264_qsv"}
 	}
 	for _, enc := range cands {
-		pre, post := encoderArgs(enc, stream.VideoParams{FPS: 30, BitrateKbps: 2000}, 30)
-		args := append([]string{"-hide_banner", "-loglevel", "error", "-nostdin"}, pre...)
-		args = append(args, "-f", "lavfi", "-i", "color=black:s=640x360:r=30", "-frames:v", "5")
-		args = append(args, post...)
-		args = append(args, "-f", "null", "-")
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		cmd := exec.CommandContext(ctx, ffmpeg, args...)
-		hideWindow(cmd)
-		err := cmd.Run()
-		cancel()
-		if err == nil {
+		if encoderWorks(ffmpeg, enc) {
 			return enc
 		}
 	}
 	return "libx264"
 }
 
+func encoderWorks(ffmpeg, enc string) bool {
+	pre, post := encoderArgs(enc, stream.VideoParams{FPS: 30, BitrateKbps: 2000}, 30)
+	args := append([]string{"-hide_banner", "-loglevel", "error", "-nostdin"}, pre...)
+	args = append(args, "-f", "lavfi", "-i", "color=black:s=640x360:r=30", "-frames:v", "5")
+	args = append(args, post...)
+	args = append(args, "-f", "null", "-")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpeg, args...)
+	hideWindow(cmd)
+	return cmd.Run() == nil
+}
+
+// chooseEncoders settles which encoder is used for each codec. HEVC and AV1
+// are there only if the graphics card does them: without it they cost far
+// more time than H.264.
+func (cfg *FFmpegConfig) chooseEncoders() {
+	cfg.more = map[string]string{}
+	if cfg.Encoder != "" && cfg.Encoder != "auto" {
+		first := ""
+		for _, e := range strings.Split(cfg.Encoder, ",") {
+			if c := codecOf(e); c != "h264" {
+				cfg.more[c] = e
+			} else if first == "" {
+				first = e
+			}
+		}
+		if cfg.Encoder = first; first == "" {
+			cfg.Encoder = "libx264"
+		}
+		return
+	}
+	cfg.Encoder = DetectEncoder(cfg.Path)
+	_, maker, ok := strings.Cut(cfg.Encoder, "_")
+	if !ok {
+		return
+	}
+	var works [2]bool
+	var wg sync.WaitGroup
+	cands := [2]string{"hevc_" + maker, "av1_" + maker}
+	for i, e := range cands {
+		wg.Go(func() { works[i] = encoderWorks(cfg.Path, e) })
+	}
+	wg.Wait()
+	for i, e := range cands {
+		if works[i] {
+			cfg.more[codecOf(e)] = e
+		}
+	}
+}
+
+// codecOf tells what an ffmpeg encoder makes.
+func codecOf(enc string) string {
+	switch {
+	case strings.HasPrefix(enc, "hevc"), strings.HasPrefix(enc, "libx265"):
+		return "hevc"
+	case strings.Contains(enc, "av1"):
+		return "av1"
+	}
+	return "h264"
+}
+
 type ffmpegVideo struct {
 	cfg    FFmpegConfig
+	enc    string // the encoder; owned by run
 	params stream.VideoParams
-	mjpeg  bool // every frame a JPEG instead of H.264
+	mjpeg  bool // every frame a JPEG
 	out    chan *encodedFrame
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -292,7 +362,10 @@ func newFFmpegVideo(cfg FFmpegConfig, p stream.VideoParams, mjpeg bool) (*ffmpeg
 	if mjpeg {
 		qlen = jpegQueueLen
 	}
-	v := &ffmpegVideo{cfg: cfg, params: p, mjpeg: mjpeg, out: make(chan *encodedFrame, qlen), ctx: ctx, cancel: cancel}
+	v := &ffmpegVideo{cfg: cfg, enc: cfg.Encoder, params: p, mjpeg: mjpeg, out: make(chan *encodedFrame, qlen), ctx: ctx, cancel: cancel}
+	if e := cfg.more[p.Codec]; e != "" {
+		v.enc = e
+	}
 	go v.run()
 	return v, nil
 }
@@ -375,12 +448,15 @@ func (v *ffmpegVideo) args() []string {
 	if gop <= 0 {
 		gop = 100000
 	}
-	pre, post := encoderArgs(v.cfg.Encoder, v.params, gop)
+	pre, post := encoderArgs(v.enc, v.params, gop)
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-fflags", "nobuffer"}
 	args = append(args, pre...)
 	args = append(args, in...)
 	args = append(args, rate...)
 	args = append(args, post...)
+	if codecOf(v.enc) != "h264" {
+		return append(args, "-an", "-fps_mode", "cfr", "-f", "avi", "-flush_packets", "1", "pipe:1")
+	}
 	return append(args, "-an", "-f", "flv", "-flvflags", "no_duration_filesize", "-flush_packets", "1", "pipe:1")
 }
 
@@ -431,10 +507,15 @@ func (v *ffmpegVideo) run() {
 		}
 		failures++
 		v.cfg.Logf("host: video encoder stopped: %v", err)
-		if !worked && failures >= 2 && !v.mjpeg && v.cfg.Encoder != "libx264" && !(v.usesDuplication() && strings.Contains(err.Error(), "ddagrab")) {
+		if !worked && failures >= 2 && !v.mjpeg && v.enc != "libx264" && !(v.usesDuplication() && strings.Contains(err.Error(), "ddagrab")) {
 			// A driver update, or all sessions of the graphics card taken.
-			v.cfg.Logf("host: the encoder %s does not work now, using libx264 instead", v.cfg.Encoder)
-			v.cfg.Encoder = "libx264"
+			// The client sees by the pictures what they are encoded with.
+			next := "libx264"
+			if codecOf(v.enc) != "h264" {
+				next = v.cfg.Encoder
+			}
+			v.cfg.Logf("host: the encoder %s does not work now, using %s instead", v.enc, next)
+			v.enc = next
 			failures = 0
 			continue
 		}
@@ -551,7 +632,13 @@ func (v *ffmpegVideo) pump(r io.Reader) error {
 			return &encodedFrame{key: true, data: b}, err
 		}
 	} else {
-		fr, err := newFLVReader(r)
+		var fr interface{ Next() (*avFrame, error) }
+		var err error
+		if codec := codecOf(v.enc); codec == "h264" {
+			fr, err = newFLVReader(r)
+		} else {
+			fr, err = newAVIReader(r, codec)
+		}
 		if err != nil {
 			return err
 		}

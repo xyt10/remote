@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 
 	"github.com/xyt10/remote/internal/client"
 	"github.com/xyt10/remote/internal/coord"
+	"github.com/xyt10/remote/internal/decode"
 	"github.com/xyt10/remote/internal/host"
 	"github.com/xyt10/remote/internal/mesh"
 	"github.com/xyt10/remote/internal/stream"
@@ -37,6 +39,7 @@ type settings struct {
 	FPS      string         `json:"fps"`
 	Bitrate  int            `json:"bitrate"` // Mbps
 	Codec    string         `json:"codec"`
+	Rev      int            `json:"rev"` // of these settings: 0 is from before there was "auto"
 	Audio    bool           `json:"audio"`
 	RelMouse bool           `json:"relmouse"`
 	Fixed    bool           `json:"fixed"`              // no adapting of the bit rate
@@ -56,6 +59,20 @@ func (s settings) video() stream.VideoParams {
 	return v
 }
 
+// codecs are those to ask a host for, the best first, with commas.
+func (a *app) codecs() string {
+	var list []string
+	switch a.set.Codec {
+	case "auto":
+		list = append(slices.Clone(a.fast), "h264", "jpeg")
+	case "hevc", "av1":
+		list = []string{a.set.Codec, "h264", "jpeg"}
+	default:
+		return a.set.Codec
+	}
+	return strings.Join(slices.DeleteFunc(list, func(c string) bool { return a.failed[c] }), ",")
+}
+
 type peer struct {
 	coord.Node
 	path mesh.PathInfo
@@ -68,6 +85,8 @@ type app struct {
 	u      *ui
 	posts  chan func() // to be run by the loop
 	set    settings
+	fast   []string        // codecs beyond H.264 that this computer decodes with ease
+	failed map[string]bool // codecs that it could not decode after all
 	clip   host.Clipboard
 
 	// This computer.
@@ -107,7 +126,7 @@ type app struct {
 	shot     func(*ebiten.Image) // takes a picture of the next frame
 	files    uploads
 	browsers map[string]*fileBrowser // by host
-	update   string                  // what is known about newer versions
+	updates  updates
 }
 
 // dialog lies over the page. draw returns false when it is done.
@@ -127,12 +146,21 @@ func Run(o Options) error {
 	}
 	a := &app{o: o, u: newUI(), posts: make(chan func(), 1024), wake: true, frames: make(chan struct{}, 1),
 		busy: map[string]string{}, errs: map[string]string{}, waking: map[string]time.Time{}, browsers: map[string]*fileBrowser{}, scale: 1, repaint: true,
-		set: settings{Res: "1920x1080", FPS: "60", Bitrate: 20, Codec: "h264", Audio: true}}
+		set: settings{Res: "1920x1080", FPS: "60", Bitrate: 20, Codec: "auto", Audio: true}}
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	defer a.cancel()
 	if b, err := os.ReadFile(a.settingsPath()); err == nil {
 		json.Unmarshal(b, &a.set)
+		if a.set.Rev < 1 && a.set.Codec == "h264" {
+			a.set.Codec = "auto" // H.264 was what everybody had, not a choice
+		}
 	}
+	a.set.Rev = 1
+	go func() {
+		fast := decode.Hardware()
+		o.Logf("app: the graphics card decodes, apart from H.264: %v", fast)
+		a.post(func() { a.fast = fast; a.applyVideo() })
+	}()
 	if a.clip = host.SystemClipboard(); a.clip != nil {
 		a.u.readClipboard = func() string { s, _ := a.clip.Read(); return s }
 		a.u.writeClipboard = func(s string) { a.clip.Write(s) }

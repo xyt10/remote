@@ -3,6 +3,8 @@
 package host
 
 import (
+	"runtime"
+
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 )
@@ -55,6 +57,8 @@ func RequestPermissions(input bool) {
 		if err != nil {
 			return
 		}
+		runtime.LockOSThread() // a pool belongs to its thread
+		defer runtime.UnlockOSThread()
 		pool := autoreleasePush()
 		defer autoreleasePop(pool)
 		var trusted func(options objc.ID) bool
