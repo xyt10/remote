@@ -825,7 +825,7 @@ func (p *pictures) start(v *view) {
 	}
 	go func() {
 		var dec decode.Decoder
-		var began time.Time
+		var began atomic.Int64 // when the last frame came in
 		codec, bad, needKey := "", 0, true
 		var in, out atomic.Int32 // frames and pictures of this decoder
 		var opened time.Time
@@ -851,7 +851,7 @@ func (p *pictures) start(v *view) {
 			}
 			out.Add(1)
 			p.latest = pic
-			p.ms += (float64(time.Since(began).Microseconds())/1000 - p.ms) * .1
+			p.ms += (float64(time.Now().UnixMicro()-began.Load())/1000 - p.ms) * .1
 			p.mu.Unlock()
 			v.a.newPicture()
 		}}
@@ -899,7 +899,7 @@ func (p *pictures) start(v *view) {
 				p.name = dec.Name()
 				p.mu.Unlock()
 			}
-			began = time.Now()
+			began.Store(time.Now().UnixMicro())
 			err := dec.Decode(f.Data, f.PTS)
 			if err == nil && in.Add(1) > 60 && out.Load() == 0 && time.Since(opened) > 5*time.Second {
 				err, bad = errors.New("no pictures come out"), 2
@@ -907,7 +907,7 @@ func (p *pictures) start(v *view) {
 			if err != nil {
 				logf("app: decoding: %v", err)
 				needKey = true
-				if bad++; bad > 2 { // start afresh, without the graphics card
+				if bad++; bad > 2 || errors.Is(err, decode.ErrLate) { // start afresh, without the graphics card
 					if o.Simple {
 						giveUp(codec, err)
 					}

@@ -91,7 +91,7 @@ type Options struct {
 	Out    func(*Picture)
 	FFmpeg string // the program to fall back to, "" if there is none
 	Logf   func(string, ...any)
-	Simple bool // no graphics card: it has failed before
+	Simple bool // no graphics card: it has failed before. For HEVC and AV1 rather ffmpeg, too
 }
 
 // New returns a decoder for "h264", "hevc", "av1" or "jpeg".
@@ -103,6 +103,9 @@ func New(codec string, o Options) (Decoder, error) {
 	case "jpeg":
 		return jpegDecoder{o.Out}, nil
 	case "h264", "hevc", "av1":
+		if codec != "h264" && o.Simple && o.FFmpeg != "" {
+			return newFFmpeg(codec, o)
+		}
 		d, err := newSystem(codec, o)
 		if err == nil {
 			return d, nil
@@ -117,6 +120,9 @@ func New(codec string, o Options) (Decoder, error) {
 	}
 	return nil, fmt.Errorf("unknown codec %q", codec)
 }
+
+// ErrLate says that a decoder keeps pictures back until the next ones come.
+var ErrLate = errors.New("the decoder keeps pictures back")
 
 var errNoSystem = errors.New("this system brings no decoder for it")
 

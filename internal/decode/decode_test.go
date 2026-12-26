@@ -7,6 +7,7 @@ import (
 	"image"
 	"math"
 	"os/exec"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -118,7 +119,7 @@ func testVideo(t *testing.T, codec string) {
 			var err error
 			if which == "system" {
 				d, err = newSystem(codec, o)
-				if errors.Is(err, errNoSystem) {
+				if errors.Is(err, errNoSystem) || err != nil && codec != "h264" && runtime.GOOS == "windows" { // only with a graphics card
 					t.Skip(err)
 				}
 			} else {

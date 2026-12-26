@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -112,6 +113,7 @@ var mfOnce = sync.OnceValue(func() error { return create("MFStartup", mfStartup,
 // from the Microsoft Store; many computers have them from the start. All
 // calls are made on one thread.
 type mfDecoder struct {
+	tweak string // for a test
 	codec string
 	o     Options
 	name  string
@@ -126,6 +128,7 @@ type mfDecoder struct {
 	sps                  SPS
 	pts                  []int64
 	out                  int // pictures since the start
+	late                 int // frames in a row whose picture did not come at once
 }
 
 func newSystem(codec string, o Options) (Decoder, error) {
@@ -148,9 +151,14 @@ func newSystem(codec string, o Options) (Decoder, error) {
 		if codec == "h264" {
 			return d.openBest()
 		}
-		// They want to know the size of the pictures: later.
+		// They want to know the size of the pictures: later. Without the
+		// graphics card ffmpeg does it better.
 		mft, err := findDecoder(codec)
 		mft.release()
+		if err == nil && !o.Simple {
+			err = d.makeDevice()
+			d.device.release()
+		}
 		return err
 	})
 	if err != nil {
@@ -217,10 +225,7 @@ func Hardware() (list []string) {
 		if err != nil {
 			continue
 		}
-		m := d.(*mfDecoder)
-		if m.on(m.makeDevice) == nil {
-			list = append(list, codec)
-		}
+		list = append(list, codec)
 		d.Close()
 	}
 	return list
@@ -241,7 +246,7 @@ func (d *mfDecoder) Name() string {
 }
 
 func (d *mfDecoder) open(hardware bool) error {
-	d.hardware, d.pts, d.out = hardware, nil, 0
+	d.hardware, d.pts, d.out, d.late = hardware, nil, 0, 0
 	if d.codec != "h264" {
 		var err error
 		if d.mft, err = findDecoder(d.codec); err != nil {
@@ -259,6 +264,7 @@ func (d *mfDecoder) open(hardware bool) error {
 	if err := attrs.try("low latency", 21, uintptr(unsafe.Pointer(attrLowLatency)), 1); err != nil && d.codec == "h264" {
 		return err
 	}
+	d.tweaks()
 	if hardware {
 		if err := d.openDevice(attrs); err != nil {
 			return err
@@ -389,6 +395,9 @@ func (d *mfDecoder) Decode(data []byte, pts int64) error {
 		if d.codec == "av1" {
 			data = withoutDelimiter(data)
 		}
+		if d.codec == "hevc" && strings.Contains(d.tweak, "aud") {
+			data = append(data[:len(data):len(data)], 0, 0, 0, 1, 0x46, 1, 0x50)
+		}
 		check := d.hardware && key && d.out == 0
 		var first *Picture
 		if check {
@@ -413,6 +422,13 @@ func (d *mfDecoder) Decode(data []byte, pts int64) error {
 				err = d.decode(data, pts)
 			}
 		}
+		if err == nil && d.codec != "h264" {
+			if len(d.pts) == 0 {
+				d.late = 0
+			} else if d.late++; d.late > 5 && !d.o.Simple {
+				return ErrLate
+			}
+		}
 		return err
 	})
 }
@@ -425,6 +441,10 @@ func (d *mfDecoder) compare(data []byte, got *Picture) error {
 	err := s.open(false)
 	if err == nil {
 		err = s.decode(data, 0)
+	}
+	if err == nil && want == nil {
+		s.mft.call(23, 1, 0) // drain
+		err = s.collect()
 	}
 	s.close()
 	if err != nil || want == nil {
@@ -604,4 +624,31 @@ func (d *mfDecoder) Close() {
 	d.on(func() error { d.close(); return nil })
 	close(d.calls)
 	<-d.done
+}
+
+type variant struct {
+	vt      uint16
+	_       [3]uint16
+	val, _2 uint64
+}
+
+func (d *mfDecoder) tweaks() {
+	if d.tweak == "" {
+		return
+	}
+	var api com
+	if err := d.mft.try("ICodecAPI", 0, uintptr(unsafe.Pointer(guid(0x901DB4C7, 0x31CE, 0x41A2, 0x85, 0xDC, 0x8F, 0xA0, 0xBF, 0x41, 0xB8, 0xDA))), uintptr(unsafe.Pointer(&api))); err != nil {
+		d.o.Logf("%v", err)
+		return
+	}
+	defer api.release()
+	set := func(name string, id *windows.GUID, vt uint16, v uint64) {
+		if strings.Contains(d.tweak, name) {
+			x := &variant{vt: vt, val: v}
+			d.o.Logf("%s: supported %#x, set %v", name, api.call(3, uintptr(unsafe.Pointer(id))), api.try("SetValue", 9, uintptr(unsafe.Pointer(id)), uintptr(unsafe.Pointer(x))))
+		}
+	}
+	set("lowint", attrLowLatency, 19, 1)
+	set("lowbool", attrLowLatency, 11, 0xffff)
+	set("threads", guid(0x9561C3E8, 0xEA9E, 0x4435, 0x9B, 0x1E, 0xA9, 0x3E, 0x69, 0x18, 0x94, 0xD8), 19, 1)
 }
