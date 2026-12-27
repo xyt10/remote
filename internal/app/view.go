@@ -3,6 +3,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"image/png"
 	"math"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -19,6 +21,7 @@ import (
 	"github.com/xyt10/remote/internal/client"
 	"github.com/xyt10/remote/internal/coord"
 	"github.com/xyt10/remote/internal/decode"
+	"github.com/xyt10/remote/internal/host"
 	"github.com/xyt10/remote/internal/stream"
 )
 
@@ -56,10 +59,7 @@ type view struct {
 	private bool // the host's screen is black
 	adapt   adapter
 
-	clipSent string
-	clipSeq  uint64
-	clipAt   time.Time
-	clipBusy bool
+	clip viewClipboard
 }
 
 func (a *app) viewOf(name string) *view {
@@ -131,6 +131,7 @@ func (v *view) close() {
 		v.sound = nil
 	}
 	v.pic.close()
+	v.clip.end()
 }
 
 // connect starts a session.
@@ -145,7 +146,7 @@ func (v *view) connect() {
 	sound := v.sound
 	var s *client.Session
 	ready := make(chan struct{})
-	s = v.a.cl.Open(v.a.ctx, client.Options{Host: v.key, Video: v.used, Audio: v.a.set.Audio, Display: v.display, LockEnd: v.a.set.LockEnd}, client.Handler{
+	s = v.a.cl.Open(v.a.ctx, client.Options{Host: v.key, Video: v.used, Audio: v.a.set.Audio, Display: v.display, LockEnd: v.a.set.LockEnd, ClipData: host.Rich(v.a.clip) != nil}, client.Handler{
 		Event: func(e client.Event) {
 			<-ready
 			v.a.post(func() {
@@ -172,10 +173,18 @@ func (v *view) connect() {
 // want is how the stream should be now.
 func (v *view) want() stream.VideoParams {
 	p := v.a.set.video()
+	p.Codec = v.a.codecs()
 	if k := v.adapt.kbps; k > 0 && !v.a.set.Fixed {
 		p.BitrateKbps = min(p.BitrateKbps, k)
 	}
 	return p
+}
+
+// applyVideo passes changed settings on to the hosts.
+func (a *app) applyVideo() {
+	for _, v := range a.views {
+		v.apply()
+	}
 }
 
 func (v *view) apply() {
@@ -198,7 +207,7 @@ func (v *view) event(e client.Event) {
 		} else {
 			v.status = ""
 		}
-		v.clipSent, v.clipSeq = "", 0
+		v.clip.reset()
 	case client.EventPairNeeded:
 		v.a.dialog = &pinDialog{v: v, password: v.features[stream.FeaturePassword]}
 	case client.EventPairFailed:
@@ -225,7 +234,11 @@ func (v *view) event(e client.Event) {
 			v.apply()
 		}
 	case client.EventClipboard:
-		v.gotClipboard(e.Text)
+		if e.Clip != nil {
+			v.gotClip(e.Clip)
+		} else {
+			v.gotClipboard(e.Text)
+		}
 	case client.EventNotice:
 		if e.Notice == stream.NoticeFailed {
 			v.a.toast("没有做成："+explain(e.Text), 6*time.Second)
@@ -641,6 +654,10 @@ func (v *view) keysMenu(x float64) {
 		items = append(items, menuItem{label: s.label, hint: s.keys, do: func() { v.input.combo(s.codes) }})
 	}
 	line := true
+	if big := v.clip.big; big != nil {
+		items = append(items, menuItem{label: big.label, line: line, do: big.do})
+		line = false
+	}
 	if v.features[stream.FeatureText] {
 		items = append(items, menuItem{label: "输入文字…", line: line, do: v.askText})
 		line = false
@@ -735,40 +752,6 @@ func (v *view) askText() {
 		with: func(s string) { v.input.typeText(s) }}
 }
 
-// ---- clipboard ----
-
-func (v *view) syncClipboard(now time.Time) {
-	c := v.a.clip
-	if c == nil || v.sess == nil || !v.features[stream.FeatureClipboard] || v.clipBusy || now.Sub(v.clipAt) < 700*time.Millisecond || !ebiten.IsFocused() {
-		return
-	}
-	v.clipAt = now
-	seq := c.Seq()
-	if seq != 0 && seq == v.clipSeq {
-		return
-	}
-	v.clipBusy = true
-	go func() { // reading may wait for the program that owns it
-		text, err := c.Read()
-		v.a.post(func() {
-			v.clipBusy, v.clipSeq = false, seq
-			text = strings.ReplaceAll(text, "\r\n", "\n")
-			if err == nil && text != "" && text != v.clipSent && v.sess != nil {
-				v.clipSent = text
-				v.sess.Clipboard(text)
-			}
-		})
-	}()
-}
-
-func (v *view) gotClipboard(text string) {
-	if v.a.clip == nil || text == v.clipSent {
-		return
-	}
-	v.clipSent = text
-	go v.a.clip.Write(text)
-}
-
 // ---- messages ----
 
 var explanations = []struct {
@@ -791,6 +774,12 @@ var explanations = []struct {
 	{regexp.MustCompile(`^too many wrong PINs: pairing is locked`), "输错太多次，配对已锁定。请重新启动主机上的 Remote。"},
 	{regexp.MustCompile(`^too many wrong PINs`), "输错太多次，请一小时后再试。"},
 	{regexp.MustCompile(`^too many PIN requests`), "请求 PIN 太频繁，请稍后再试。"},
+	{regexp.MustCompile(`^the host is too old to update`), "版本太旧，不会自己更新。请在那台电脑上手动装一次新版本，以后就能从这里更新。"},
+	{regexp.MustCompile(`^(this host cannot update itself|not allowed)`), "那台电脑不允许这样做。"},
+	{regexp.MustCompile(`^the clipboard has changed`), "对方的剪贴板已经换了内容。"},
+	{regexp.MustCompile(`^too many files`), "文件太多（最多 3000 个），请先压缩成一个文件。"},
+	{regexp.MustCompile(`^the picture is too big`), "图片太大。"},
+	{regexp.MustCompile(`^already updating`), "它正在更新。"},
 	{regexp.MustCompile(`^h264 needs ffmpeg`), "主机上没有 ffmpeg，不能用 H.264。请在设置里把编码改成 JPEG，或者在主机上换用自带 ffmpeg 的版本。"},
 	{regexp.MustCompile(`needs ffmpeg`), "主机上没有 ffmpeg，抓不到画面。请在主机上换用自带 ffmpeg 的版本。"},
 }
@@ -820,9 +809,9 @@ type pictures struct {
 
 func (p *pictures) start(v *view) {
 	p.close()
-	in, stop := make(chan client.Frame, 8), make(chan struct{})
-	p.in, p.stop = in, stop
-	codec, logf := v.used.Codec, v.a.o.Logf
+	input, stop := make(chan client.Frame, 8), make(chan struct{})
+	p.in, p.stop = input, stop
+	logf := v.a.o.Logf
 	ffmpeg := ""
 	if v.a.o.FFmpeg != nil {
 		ffmpeg = v.a.o.FFmpeg()
@@ -836,15 +825,33 @@ func (p *pictures) start(v *view) {
 	}
 	go func() {
 		var dec decode.Decoder
-		var began time.Time
-		bad, needKey := 0, true
+		var began atomic.Int64 // when the last frame came in
+		codec, bad, needKey := "", 0, true
+		var in, out atomic.Int32 // frames and pictures of this decoder
+		var opened time.Time
+		// giveUp has the host use another codec, if there is one.
+		giveUp := func(codec string, err error) bool {
+			if codec != "hevc" && codec != "av1" {
+				return false
+			}
+			logf("app: %s does not work here: %v", codec, err)
+			v.a.post(func() {
+				if v.a.failed == nil {
+					v.a.failed = map[string]bool{}
+				}
+				v.a.failed[codec] = true
+				v.a.applyVideo()
+			})
+			return true
+		}
 		o := decode.Options{FFmpeg: ffmpeg, Logf: logf, Out: func(pic *decode.Picture) {
 			p.mu.Lock()
 			if p.latest != nil {
 				p.latest.Free()
 			}
+			out.Add(1)
 			p.latest = pic
-			p.ms += (float64(time.Since(began).Microseconds())/1000 - p.ms) * .1
+			p.ms += (float64(time.Now().UnixMicro()-began.Load())/1000 - p.ms) * .1
 			p.mu.Unlock()
 			v.a.newPicture()
 		}}
@@ -858,13 +865,23 @@ func (p *pictures) start(v *view) {
 			select {
 			case <-stop:
 				return
-			case f = <-in:
+			case f = <-input:
 			}
-			kind := "h264"
-			if len(f.Data) > 1 && f.Data[0] == 0xff && f.Data[1] == 0xd8 {
-				kind = "jpeg"
+			if needKey && !f.Key {
+				continue
+			}
+			kind := codec
+			if f.Key {
+				kind = decode.Kind(f.Data)
 			}
 			if dec == nil || kind != codec {
+				if kind != codec {
+					bad, o.Simple, o.NoSystem = 0, false, false
+				}
+				codec, needKey = kind, true
+				opened = time.Now()
+				in.Store(0)
+				out.Store(0)
 				if dec != nil {
 					dec.Close()
 				}
@@ -872,24 +889,36 @@ func (p *pictures) start(v *view) {
 				if dec, err = decode.New(kind, o); err != nil {
 					logf("app: %v", err)
 					dec = nil
-					v.a.post(func() { v.status = "这台电脑不能解码画面：" + err.Error() })
+					if !giveUp(kind, err) {
+						v.a.post(func() { v.status = "这台电脑不能解码画面：" + err.Error() })
+					}
 					time.Sleep(time.Second)
 					continue
 				}
-				codec = kind
 				p.mu.Lock()
 				p.name = dec.Name()
 				p.mu.Unlock()
 			}
-			if needKey && !f.Key {
-				continue
+			began.Store(time.Now().UnixMicro())
+			err := dec.Decode(f.Data, f.PTS)
+			if err == nil && in.Add(1) > 60 && out.Load() == 0 && time.Since(opened) > 5*time.Second {
+				err, bad = errors.New("no pictures come out"), 2
 			}
-			began = time.Now()
-			if err := dec.Decode(f.Data, f.PTS); err != nil {
+			if err != nil {
 				logf("app: decoding: %v", err)
 				needKey = true
-				if bad++; bad > 2 { // start afresh, without the graphics card
-					bad, o.Simple = 0, true
+				if bad++; bad > 2 || errors.Is(err, decode.ErrLate) {
+					// Start afresh: with ffmpeg, then without the graphics
+					// card, then with another codec.
+					switch {
+					case !o.NoSystem && codec != "h264":
+						o.NoSystem = true
+					case !o.Simple:
+						o.Simple = true
+					default:
+						giveUp(codec, err)
+					}
+					bad = 0
 					dec.Close()
 					dec = nil
 				}

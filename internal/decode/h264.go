@@ -86,21 +86,27 @@ func (r *bits) se() int {
 	return -v / 2
 }
 
-func readSPS(n []byte) (s SPS, ok bool) {
+// unescape removes the emulation prevention.
+func unescape(n []byte) []byte {
 	raw := make([]byte, 0, len(n))
-	for i, zeros := 1, 0; i < len(n); i++ { // without emulation prevention
-		if zeros >= 2 && n[i] == 3 {
+	zeros := 0
+	for _, b := range n {
+		if zeros >= 2 && b == 3 {
 			zeros = 0
 			continue
 		}
-		if n[i] == 0 {
+		if b == 0 {
 			zeros++
 		} else {
 			zeros = 0
 		}
-		raw = append(raw, n[i])
+		raw = append(raw, b)
 	}
-	r := &bits{b: raw}
+	return raw
+}
+
+func readSPS(n []byte) (s SPS, ok bool) {
+	r := &bits{b: unescape(n[1:])}
 	s.Profile, s.Compat, s.Level = byte(r.u(8)), byte(r.u(8)), byte(r.u(8))
 	r.ue()
 	chroma := 1
@@ -190,5 +196,5 @@ func readSPS(n []byte) (s SPS, ok bool) {
 			}
 		}
 	}
-	return s, !r.bad && s.W > 0 && s.H > 0 && s.W <= 16384 && s.H <= 16384
+	return s, s.sane(r)
 }

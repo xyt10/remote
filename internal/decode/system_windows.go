@@ -24,6 +24,8 @@ var (
 	mfMemory        = mfplat.NewProc("MFCreateMemoryBuffer")
 	mfDeviceManager = mfplat.NewProc("MFCreateDXGIDeviceManager")
 	d3dCreateDevice = windows.NewLazySystemDLL("d3d11.dll").NewProc("D3D11CreateDevice")
+	mftEnum         = mfplat.NewProc("MFTEnumEx")
+	coFree          = windows.NewLazySystemDLL("ole32.dll").NewProc("CoTaskMemFree")
 	coCreate        = windows.NewLazySystemDLL("ole32.dll").NewProc("CoCreateInstance")
 
 	clsidH264Decoder = guid(0x62CE7E72, 0x4C71, 0x4D20, 0xB1, 0x5D, 0x45, 0x28, 0x31, 0xA8, 0x7D, 0x9D)
@@ -38,6 +40,12 @@ var (
 	mtStride         = guid(0x644B4E48, 0x1E02, 0x4516, 0xB0, 0xEB, 0xC0, 0x1C, 0xA9, 0xD4, 0x9A, 0xC6)
 	mediaVideo       = guid(0x73646976, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71)
 	videoH264        = guid(0x34363248, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71)
+	videoHEVC        = guid(0x43564548, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71)
+	videoAV1         = guid(0x31305641, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71)
+	categoryDecoder  = guid(0xD6C02D4B, 0x6833, 0x45B4, 0x97, 0x1A, 0x05, 0xA4, 0xB0, 0x4B, 0xAB, 0x91)
+	iidVideoDevice   = guid(0x10EC4D5B, 0x975A, 0x4689, 0xB9, 0xE4, 0xD0, 0xAA, 0xC3, 0x0F, 0xE3, 0x33)
+	profileHEVC      = guid(0x5B11D51B, 0x2F4C, 0x4452, 0xBC, 0xC3, 0x09, 0xF2, 0xA1, 0x16, 0x0C, 0xC0)
+	profileAV1       = guid(0xB8BE4CCB, 0xCF53, 0x46BA, 0x8D, 0x59, 0xD6, 0xB8, 0xA6, 0xDA, 0x5D, 0x2A)
 	videoNV12        = guid(0x3231564E, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71)
 	attrLowLatency   = guid(0x9C27891A, 0xED7A, 0x40E1, 0x88, 0xE8, 0xB2, 0x27, 0x27, 0xA0, 0x24, 0xEE)
 	attrD3D11Aware   = guid(0x206B4FC8, 0xFCF9, 0x4C51, 0xAF, 0xE3, 0x97, 0x64, 0x36, 0x9E, 0x33, 0xA0)
@@ -100,9 +108,11 @@ func create(what string, p *windows.LazyProc, args ...uintptr) error {
 
 var mfOnce = sync.OnceValue(func() error { return create("MFStartup", mfStartup, 0x20070, 1) })
 
-// mfDecoder is Media Foundation's H.264 decoder. All calls are made on one
-// thread.
+// mfDecoder is a decoder of Media Foundation. Those for HEVC and AV1 come
+// from the Microsoft Store; many computers have them from the start. All
+// calls are made on one thread.
 type mfDecoder struct {
+	codec string
 	o     Options
 	name  string
 	calls chan func()
@@ -116,13 +126,14 @@ type mfDecoder struct {
 	sps                  SPS
 	pts                  []int64
 	out                  int // pictures since the start
+	late                 int // frames in a row whose picture did not come at once
 }
 
-func newSystem(o Options) (Decoder, error) {
+func newSystem(codec string, o Options) (Decoder, error) {
 	if err := mfOnce(); err != nil {
 		return nil, err
 	}
-	d := &mfDecoder{o: o, calls: make(chan func()), done: make(chan struct{})}
+	d := &mfDecoder{codec: codec, o: o, calls: make(chan func()), done: make(chan struct{})}
 	go func() {
 		defer close(d.done)
 		runtime.LockOSThread()
@@ -135,21 +146,87 @@ func newSystem(o Options) (Decoder, error) {
 		}
 	}()
 	err := d.on(func() error {
-		if !o.Simple {
-			err := d.open(true)
-			if err == nil {
-				return nil
-			}
-			o.Logf("decode: not on the graphics card: %v", err)
-			d.close()
+		if codec == "h264" {
+			return d.openBest()
 		}
-		return d.open(false)
+		// They want to know the size of the pictures: later. Without the
+		// graphics card ffmpeg does it better.
+		mft, err := findDecoder(codec)
+		mft.release()
+		if err == nil && !o.Simple {
+			err = d.makeDevice()
+			d.device.release()
+		}
+		return err
 	})
 	if err != nil {
 		d.Close()
 		return nil, err
 	}
 	return d, nil
+}
+
+func (d *mfDecoder) openBest() error {
+	if !d.o.Simple {
+		err := d.open(true)
+		if err == nil {
+			return nil
+		}
+		d.o.Logf("decode: not on the graphics card: %v", err)
+		d.close()
+	}
+	return d.open(false)
+}
+
+// findDecoder makes the decoder that is installed for a codec.
+func findDecoder(codec string) (mft com, err error) {
+	if err := mftEnum.Find(); err != nil {
+		return 0, err
+	}
+	type kind struct{ major, sub windows.GUID }
+	in := kind{*mediaVideo, *videoHEVC}
+	if codec == "av1" {
+		in.sub = *videoAV1
+	}
+	// The category is a structure of 16 bytes: Windows on x64 passes those by
+	// address, the others in pieces.
+	var args []uintptr
+	if runtime.GOARCH == "amd64" {
+		args = []uintptr{uintptr(unsafe.Pointer(categoryDecoder))}
+	} else {
+		args = unsafe.Slice((*uintptr)(unsafe.Pointer(categoryDecoder)), 16/unsafe.Sizeof(uintptr(0)))
+	}
+	var list uintptr
+	var n uint32
+	const syncLocalSorted = 0x1 | 0x10 | 0x40
+	err = create("MFTEnumEx", mftEnum, append(append([]uintptr{}, args...), syncLocalSorted, uintptr(unsafe.Pointer(&in)), 0, uintptr(unsafe.Pointer(&list)), uintptr(unsafe.Pointer(&n)))...)
+	runtime.KeepAlive(categoryDecoder)
+	if err != nil || list == 0 {
+		return 0, errors.Join(errNoSystem, err)
+	}
+	defer coFree.Call(list)
+	err = errNoSystem
+	for _, a := range unsafe.Slice((*com)(ptr(list)), n) {
+		if mft == 0 {
+			err = a.try("ActivateObject", 33, uintptr(unsafe.Pointer(iidTransform)), uintptr(unsafe.Pointer(&mft)))
+		}
+		a.release()
+	}
+	return mft, err
+}
+
+// Hardware lists the codecs beyond H.264 that the graphics card decodes, the
+// best first.
+func Hardware() (list []string) {
+	for _, codec := range []string{"av1", "hevc"} {
+		d, err := newSystem(codec, Options{Logf: func(string, ...any) {}})
+		if err != nil {
+			continue
+		}
+		list = append(list, codec)
+		d.Close()
+	}
+	return list
 }
 
 func (d *mfDecoder) on(f func() error) (err error) {
@@ -161,14 +238,19 @@ func (d *mfDecoder) on(f func() error) (err error) {
 
 func (d *mfDecoder) Name() string {
 	if d.hardware {
-		return "H.264, Media Foundation, 显卡解码"
+		return codecName(d.codec) + ", Media Foundation, 显卡解码"
 	}
-	return "H.264, Media Foundation"
+	return codecName(d.codec) + ", Media Foundation"
 }
 
 func (d *mfDecoder) open(hardware bool) error {
-	d.hardware, d.pts, d.out = hardware, nil, 0
-	if err := create("H.264 decoder", coCreate, uintptr(unsafe.Pointer(clsidH264Decoder)), 0, 1, uintptr(unsafe.Pointer(iidTransform)), uintptr(unsafe.Pointer(&d.mft))); err != nil {
+	d.hardware, d.pts, d.out, d.late = hardware, nil, 0, 0
+	if d.codec != "h264" {
+		var err error
+		if d.mft, err = findDecoder(d.codec); err != nil {
+			return err
+		}
+	} else if err := create("H.264 decoder", coCreate, uintptr(unsafe.Pointer(clsidH264Decoder)), 0, 1, uintptr(unsafe.Pointer(iidTransform)), uintptr(unsafe.Pointer(&d.mft))); err != nil {
 		return err
 	}
 	var attrs com
@@ -177,7 +259,7 @@ func (d *mfDecoder) open(hardware bool) error {
 	}
 	defer attrs.release()
 	// A picture goes out as soon as it has come in.
-	if err := attrs.try("low latency", 21, uintptr(unsafe.Pointer(attrLowLatency)), 1); err != nil {
+	if err := attrs.try("low latency", 21, uintptr(unsafe.Pointer(attrLowLatency)), 1); err != nil && d.codec == "h264" {
 		return err
 	}
 	if hardware {
@@ -191,7 +273,10 @@ func (d *mfDecoder) open(hardware bool) error {
 	}
 	defer in.release()
 	in.call(24, uintptr(unsafe.Pointer(mtMajorType)), uintptr(unsafe.Pointer(mediaVideo)))
-	in.call(24, uintptr(unsafe.Pointer(mtSubtype)), uintptr(unsafe.Pointer(videoH264)))
+	in.call(24, uintptr(unsafe.Pointer(mtSubtype)), uintptr(unsafe.Pointer(map[string]*windows.GUID{"h264": videoH264, "hevc": videoHEVC, "av1": videoAV1}[d.codec])))
+	if d.codec != "h264" {
+		in.call(22, uintptr(unsafe.Pointer(mtFrameSize)), uintptr(uint64(d.sps.W)<<32|uint64(d.sps.H)))
+	}
 	if err := d.mft.try("SetInputType", 15, 0, uintptr(in), 0); err != nil {
 		return err
 	}
@@ -209,8 +294,7 @@ func (d *mfDecoder) openDevice(attrs com) error {
 	if attrs.call(7, uintptr(unsafe.Pointer(attrD3D11Aware)), uintptr(unsafe.Pointer(&aware))); aware == 0 {
 		return errors.New("the decoder knows no Direct3D 11")
 	}
-	// D3D_DRIVER_TYPE_HARDWARE, with BGRA and video support
-	if err := create("D3D11CreateDevice", d3dCreateDevice, 0, 1, 0, 0x20|0x800, 0, 0, 7, uintptr(unsafe.Pointer(&d.device)), 0, 0); err != nil {
+	if err := d.makeDevice(); err != nil {
 		return err
 	}
 	var mt com
@@ -226,6 +310,32 @@ func (d *mfDecoder) openDevice(attrs com) error {
 		return err
 	}
 	return d.mft.try("SET_D3D_MANAGER", 23, 2, uintptr(d.manager))
+}
+
+// makeDevice opens the graphics card, if it can decode the codec.
+func (d *mfDecoder) makeDevice() error {
+	// D3D_DRIVER_TYPE_HARDWARE, with BGRA and video support
+	if err := create("D3D11CreateDevice", d3dCreateDevice, 0, 1, 0, 0x20|0x800, 0, 0, 7, uintptr(unsafe.Pointer(&d.device)), 0, 0); err != nil {
+		return err
+	}
+	profile := map[string]*windows.GUID{"hevc": profileHEVC, "av1": profileAV1}[d.codec]
+	if profile == nil {
+		return nil
+	}
+	var video com
+	if err := d.device.try("ID3D11VideoDevice", 0, uintptr(unsafe.Pointer(iidVideoDevice)), uintptr(unsafe.Pointer(&video))); err != nil {
+		return err
+	}
+	defer video.release()
+	var can int32
+	const formatNV12 = 103
+	if err := video.try("CheckVideoDecoderFormat", 13, uintptr(unsafe.Pointer(profile)), formatNV12, uintptr(unsafe.Pointer(&can))); err != nil {
+		return err
+	}
+	if can == 0 {
+		return errors.New("it does not decode " + codecName(d.codec))
+	}
+	return nil
 }
 
 // outputType chooses NV12 and notes how the pictures lie in memory.
@@ -266,9 +376,24 @@ func (d *mfDecoder) outputType() error {
 
 func (d *mfDecoder) Decode(data []byte, pts int64) error {
 	return d.on(func() error {
-		s, key := ParseSPS(data)
+		s, key := parse(d.codec, data)
 		if key {
 			d.sps = s
+		}
+		if d.mft == 0 {
+			if !key {
+				return errors.New("no keyframe yet")
+			}
+			if err := d.openBest(); err != nil {
+				d.close()
+				return err
+			}
+		}
+		if d.codec == "av1" {
+			data = withoutDelimiter(data)
+		}
+		if d.codec == "hevc" {
+			data = delimiterLast(data)
 		}
 		check := d.hardware && key && d.out == 0
 		var first *Picture
@@ -294,6 +419,13 @@ func (d *mfDecoder) Decode(data []byte, pts int64) error {
 				err = d.decode(data, pts)
 			}
 		}
+		if err == nil && d.codec != "h264" {
+			if len(d.pts) == 0 {
+				d.late = 0
+			} else if d.late++; d.late > 5 && !d.o.Simple {
+				return ErrLate
+			}
+		}
 		return err
 	})
 }
@@ -302,10 +434,14 @@ func (d *mfDecoder) Decode(data []byte, pts int64) error {
 // without it: drivers differ in how they lay pictures out in memory.
 func (d *mfDecoder) compare(data []byte, got *Picture) error {
 	var want *Picture
-	s := &mfDecoder{o: Options{Out: func(p *Picture) { want = p }}, sps: d.sps}
+	s := &mfDecoder{codec: d.codec, o: Options{Out: func(p *Picture) { want = p }}, sps: d.sps}
 	err := s.open(false)
 	if err == nil {
 		err = s.decode(data, 0)
+	}
+	if err == nil && want == nil {
+		s.mft.call(23, 1, 0) // drain
+		err = s.collect()
 	}
 	s.close()
 	if err != nil || want == nil {

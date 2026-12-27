@@ -1,9 +1,13 @@
 package decode
 
 import (
+	"bytes"
+	"encoding/binary"
+	"errors"
 	"image"
 	"math"
 	"os/exec"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,22 +15,38 @@ import (
 )
 
 // testStream has ffmpeg encode pictures with a red, a green and a blue part.
-func testStream(t testing.TB, args ...string) (frames [][]byte) {
+func testStream(t testing.TB, codec string) (frames [][]byte) {
 	t.Helper()
 	ff, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("no ffmpeg")
 	}
+	if out, _ := exec.Command(ff, "-hide_banner", "-encoders").Output(); !bytes.Contains(out, []byte(" "+testEncoders[codec][0]+" ")) {
+		t.Skipf("no %s", testEncoders[codec][0])
+	}
 	a := []string{"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=0x202020:s=1366x770:r=30:d=1",
-		"-vf", "drawbox=0:0:300:300:c=red:t=fill,drawbox=400:0:300:300:c=lime:t=fill,drawbox=800:0:300:300:c=blue:t=fill,drawbox=0:400:300:300:c=white:t=fill,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"}
-	a = append(a, args...)
-	out, err := exec.Command(ff, append(a, "-frames:v", "12", "-f", "h264", "-")...).Output()
+		"-vf", "drawbox=0:0:300:300:c=red:t=fill,drawbox=400:0:300:300:c=lime:t=fill,drawbox=800:0:300:300:c=blue:t=fill,drawbox=0:400:300:300:c=white:t=fill,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+		"-g", "6", "-bf", "0", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-c:v"}
+	a = append(a, testEncoders[codec]...)
+	format := map[string]string{"h264": "h264", "hevc": "hevc", "av1": "ivf"}[codec]
+	cmd := exec.Command(ff, append(a, "-frames:v", "12", "-f", format, "-")...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("ffmpeg: %v", err)
+		t.Fatalf("ffmpeg: %v %s", err, stderr.String())
+	}
+	if codec == "av1" {
+		for b := out[32:]; len(b) > 12; {
+			n := int(binary.LittleEndian.Uint32(b))
+			frames = append(frames, b[12:12+n])
+			b = b[12+n:]
+		}
+		return frames
 	}
 	var cur []byte
 	nals(out, func(n []byte) {
-		if n[0]&0x1f == 9 {
+		if codec == "h264" && n[0]&0x1f == 9 || codec == "hevc" && n[0]>>1 == 35 {
 			if cur != nil {
 				frames = append(frames, cur)
 			}
@@ -37,8 +57,11 @@ func testStream(t testing.TB, args ...string) (frames [][]byte) {
 	return append(frames, cur)
 }
 
-var h264Args = []string{"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "6", "-bf", "0", "-x264-params", "aud=1",
-	"-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"}
+var testEncoders = map[string][]string{
+	"h264": {"libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-x264-params", "aud=1"},
+	"hevc": {"libx265", "-preset", "ultrafast", "-tune", "zerolatency", "-crf", "20", "-x265-params", "aud=1:log-level=error"},
+	"av1":  {"libaom-av1", "-usage", "realtime", "-cpu-used", "8", "-lag-in-frames", "0", "-b:v", "8M"},
+}
 
 func near(t *testing.T, img *image.RGBA, x, y int, r, g, b float64) {
 	t.Helper()
@@ -58,13 +81,27 @@ func checkColours(t *testing.T, p *Picture) {
 	near(t, img, 1355, 760, 32, 32, 32)
 }
 
-func TestH264(t *testing.T) {
-	frames := testStream(t, h264Args...)
+func TestVideo(t *testing.T) {
+	for codec := range testEncoders {
+		t.Run(codec, func(t *testing.T) { testVideo(t, codec) })
+	}
+}
+
+func testVideo(t *testing.T, codec string) {
+	frames := testStream(t, codec)
 	if len(frames) != 12 {
 		t.Fatalf("%d frames", len(frames))
 	}
-	sps, ok := ParseSPS(frames[0])
-	if !ok || sps.W != 1366 || sps.H != 770 || sps.CodedH != 784 || sps.BT601 || sps.Full {
+	if k := Kind(frames[0]); k != codec {
+		t.Fatalf("a keyframe looks like %q", k)
+	}
+	for i, f := range frames {
+		if key, complete := Keyframe(codec, f); codec != "h264" && (key != (i%6 == 0) || complete != key) {
+			t.Errorf("frame %d: key %v, complete %v", i, key, complete)
+		}
+	}
+	sps, ok := parse(codec, frames[0])
+	if !ok || sps.W != 1366 || sps.H != 770 || codec == "h264" && sps.CodedH != 784 || sps.BT601 || sps.Full {
 		t.Fatalf("SPS %+v %v", sps, ok)
 	}
 	ff, _ := exec.LookPath("ffmpeg")
@@ -81,12 +118,14 @@ func TestH264(t *testing.T) {
 			var d Decoder
 			var err error
 			if which == "system" {
-				d, err = newSystem(o)
-				if err == errNoSystem {
+				// Windows is asked for them only with a graphics card.
+				o.Simple = runtime.GOOS == "windows" && codec != "h264"
+				d, err = newSystem(codec, o)
+				if errors.Is(err, errNoSystem) {
 					t.Skip(err)
 				}
 			} else {
-				d, err = newFFmpeg(o)
+				d, err = newFFmpeg(codec, o)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -130,10 +169,10 @@ func TestFFmpegBurst(t *testing.T) {
 	if err != nil {
 		t.Skip("no ffmpeg")
 	}
-	frames := testStream(t, h264Args...)
+	frames := testStream(t, "h264")
 	for range 5 {
 		var n atomic.Int32
-		d, err := newFFmpeg(Options{Logf: t.Logf, FFmpeg: ff, Out: func(*Picture) { n.Add(1) }})
+		d, err := newFFmpeg("h264", Options{Logf: t.Logf, FFmpeg: ff, Out: func(*Picture) { n.Add(1) }})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,5 +212,40 @@ func TestJPEG(t *testing.T) {
 			t.Fatalf("%+v", got)
 		}
 		checkColours(t, got)
+	}
+}
+
+// What damaged frames say about themselves does no harm.
+func TestParseDamaged(t *testing.T) {
+	for codec := range testEncoders {
+		t.Run(codec, func(t *testing.T) {
+			f := testStream(t, codec)[0]
+			f = f[:min(len(f), 300)]
+			for i := range f {
+				for _, v := range []byte{0, 1, 0x7f, 0xff} {
+					b := bytes.Clone(f)
+					b[i] = v
+					parse(codec, b)
+					Keyframe(codec, b)
+					ParameterSets(codec, b[i:])
+					parse(codec, f[:i])
+				}
+			}
+		})
+	}
+}
+
+func TestHardware(t *testing.T) { t.Logf("the graphics card decodes %q", Hardware()) }
+
+func TestDelimiterLast(t *testing.T) {
+	const picture, end = "\x00\x00\x01\x26\x01abc", "\x00\x00\x00\x01\x46\x01\x50"
+	for _, in := range []string{picture, "\x00\x00\x00\x01\x46\x01\x50" + picture, "\x00\x00\x01\x46\x01\x50" + picture} {
+		data := append(make([]byte, 0, 100), in...)
+		if got := string(delimiterLast(data)); got != picture+end {
+			t.Errorf("%q: %q", in, got)
+		}
+		if string(data[:len(in)]) != in || data[:len(in)+1][len(in)] != 0 {
+			t.Errorf("%q was changed", in)
+		}
 	}
 }

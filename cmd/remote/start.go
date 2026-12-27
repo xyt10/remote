@@ -23,6 +23,7 @@ import (
 	"github.com/xyt10/remote/internal/bundle"
 	"github.com/xyt10/remote/internal/host"
 	"github.com/xyt10/remote/internal/mesh"
+	"github.com/xyt10/remote/internal/update"
 )
 
 // The window: what a double click on the program opens. It joins the
@@ -43,6 +44,9 @@ func runStart(ctx context.Context, args []string) error {
 	}
 	hn, _ := os.Hostname()
 	err := showApp(ctx, &computer{nf: nodeFlags{name: hn, state: defaultStateDir("client")}}, *connect)
+	if errors.Is(err, errUpdated) {
+		return err
+	}
 	if err != nil && *logFile {
 		tell("Remote 打不开窗口：" + err.Error())
 	}
@@ -53,7 +57,8 @@ func showApp(ctx context.Context, c *computer, connect string) error {
 	if !app.Available {
 		return errors.New("这个版本没有窗口。请用名字带 desktop 的版本，或者用命令行：remote install host 让这台电脑能被控制，remote client -browser 在浏览器里控制别的电脑")
 	}
-	return app.Run(app.Options{Computer: c, Dir: c.nf.state, Host: connect, Version: version, Logf: log.Printf, Close: ctx.Done(), OpenURL: openBrowser,
+	update.Clean()
+	err := app.Run(app.Options{Computer: c, Dir: c.nf.state, Host: connect, Version: version, Logf: log.Printf, Close: ctx.Done(), OpenURL: openBrowser,
 		FFmpeg: func() string {
 			if p, err := bundle.Path(bundle.FFmpeg); err == nil && p != "" {
 				return p
@@ -61,12 +66,18 @@ func showApp(ctx context.Context, c *computer, connect string) error {
 			p, _ := exec.LookPath("ffmpeg")
 			return p
 		}})
+	if err == nil && c.updated.Load() {
+		return errUpdated
+	}
+	return err
 }
 
 // computer is this computer, for the window.
 type computer struct {
 	nf    nodeFlags
 	fixed atomic.Bool // control and authKey in nf were given on the command line
+
+	updated atomic.Bool // the program is to start again
 }
 
 func (c *computer) join() joinConfig {
@@ -96,12 +107,16 @@ func (c *computer) State(ctx context.Context) app.State {
 		Pending []host.PendingPIN   `json:"pending"`
 		Clients []host.PairedClient `json:"clients"`
 
-		Password bool `json:"password"`
+		Password bool   `json:"password"`
+		Version  string `json:"version"`
+		Self     struct {
+			Key string `json:"key"`
+		} `json:"self"`
 	}
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&h) != nil {
 		return st
 	}
-	st.Running, st.Status, st.Password = true, host.StatusText(h.Status), h.Password
+	st.Running, st.Status, st.Password, st.Version, st.Key = true, host.StatusText(h.Status), h.Password, h.Version, h.Self.Key
 	for _, p := range h.Pending {
 		st.Pending = append(st.Pending, app.Pending{Name: p.Name, PIN: p.PIN})
 	}
@@ -144,6 +159,14 @@ func (c *computer) Unpair(ctx context.Context, client string) error {
 
 func (c *computer) SetPassword(ctx context.Context, password string) error {
 	return tellHost(ctx, "/password", url.Values{"password": {password}})
+}
+
+func (c *computer) Update(ctx context.Context, say func(done, total int64)) error {
+	_, err := updateThis(ctx, say)
+	if err == nil {
+		c.updated.Store(true)
+	}
+	return err
 }
 
 // tellHost uses the local interface of the host on this computer.

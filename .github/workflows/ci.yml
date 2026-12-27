@@ -31,10 +31,16 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - uses: actions/cache@v4
+        if: runner.os != 'Linux'
+        with:
+          path: .cache/deps
+          key: deps-${{ matrix.os }}-${{ hashFiles('scripts/deps.sh') }}
+
       # ffmpeg lets the end-to-end tests cover H.264 and audio too.
       - name: Install ffmpeg (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg xvfb xauth libgl1 libglx-mesa0 libegl1 libasound2t64 libxcursor1 libxi6 libxinerama1 libxrandr2 fonts-wqy-zenhei
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg xclip xdotool xvfb xauth libgl1 libglx-mesa0 libegl1 libasound2t64 libxcursor1 libxi6 libxinerama1 libxrandr2 fonts-wqy-zenhei
       - name: Install ffmpeg (macOS)
         if: runner.os == 'macOS'
         # The ffmpeg that release builds carry.
@@ -127,6 +133,10 @@ jobs:
           go build -o remote-bin ./cmd/remote
           ./remote-bin version
 
+      - name: Update itself (Linux)
+        if: runner.os == 'Linux'
+        run: scripts/ci-update-linux.sh
+
       # The runners have a real desktop that nobody uses: capture it, move
       # its mouse and type into an editor.
       - name: Real desktop (Windows, macOS)
@@ -150,7 +160,7 @@ jobs:
         env:
           REMOTE_DESKTOP_TEST: "1"
           REMOTE_TEST_WINDOW: ${{ github.workspace }}/desktop-out
-        run: go test ${{ matrix.os == 'windows-latest' && '-race' || '' }} -count=1 -v -timeout 8m ./internal/app
+        run: go test ${{ matrix.os == 'windows-latest' && '-race' || '' }} -count=1 -v -timeout 8m ./internal/decode ./internal/app
       # A program started from Explorer has a console of its own, and so has
       # this one: it has to give way to the window, and closing that ends all.
       - name: Double click (Windows)

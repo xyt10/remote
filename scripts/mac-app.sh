@@ -14,7 +14,9 @@ if [ -n "${VERSION:-}" ]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$app/Contents/Info.plist"
 fi
 install -m 755 "$bin" "$app/Contents/MacOS/remote"
-codesign --force --sign - --identifier io.github.xyt10.remote "$app"
+# The same identity for every version: see appIdentity in cmd/remote.
+codesign --force --sign - --identifier io.github.xyt10.remote \
+  -r='designated => identifier "io.github.xyt10.remote"' "$app"
 codesign --verify --strict "$app"
 rm -f "$out"
 ditto -c -k --keepParent "$app" "$out"

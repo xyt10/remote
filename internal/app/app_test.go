@@ -3,17 +3,21 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
+	"image/png"
+	"io"
 	"math"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +26,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 
 	"github.com/xyt10/remote/internal/client"
+	"github.com/xyt10/remote/internal/clip"
 	"github.com/xyt10/remote/internal/coord"
 	"github.com/xyt10/remote/internal/host"
 	"github.com/xyt10/remote/internal/key"
@@ -84,7 +89,11 @@ func (c *testComputer) Join(_ context.Context, code string) error {
 	return nil
 }
 func (c *testComputer) InstallHost(context.Context, bool) error { return errors.New("没有安装") }
-func (c *testComputer) UninstallHost(context.Context) error     { return nil }
+func (c *testComputer) Update(_ context.Context, say func(done, total int64)) error {
+	say(50<<20, 100<<20)
+	return errors.New("没有更新")
+}
+func (c *testComputer) UninstallHost(context.Context) error { return nil }
 func (c *testComputer) Unpair(_ context.Context, k string) error {
 	pk, err := key.ParsePublic(k)
 	if err != nil {
@@ -292,21 +301,34 @@ func TestWindow(t *testing.T) {
 		}
 		return n
 	}
-	inj, clip := &recorder{}, &testClipboard{}
+	inj, far := &recorder{}, &testClipboard{}
 	files := t.TempDir()
 	os.WriteFile(filepath.Join(files, "年终总结.docx"), make([]byte, 48213), 0o644)
 	os.WriteFile(filepath.Join(files, "演示.mp4"), make([]byte, 7<<20), 0o644)
 	os.Mkdir(filepath.Join(files, "照片"), 0o755)
 	t.Setenv("HOME", files)
 	t.Setenv("USERPROFILE", files)
-	h, err := host.New(start("study-pc"), host.Config{
-		StateDir: t.TempDir(), FFmpeg: host.FFmpegConfig{Capture: "test", Encoder: "libx264", GOP: 2 * time.Second},
-		Audio: "test", Injector: inj, Logf: t.Logf, Clipboard: clip,
-	})
-	if err != nil {
-		t.Fatal(err)
+	hostNode, hostDir := start("study-pc"), t.TempDir()
+	var served chan struct{} // closed when the host has ended
+	serve := func(version string) *host.Host {
+		hctx, stop := context.WithCancel(ctx)
+		h, err := host.New(hostNode, host.Config{
+			StateDir: hostDir, FFmpeg: host.FFmpegConfig{Capture: "test", Encoder: "libx264,libx265", GOP: 2 * time.Second},
+			Audio: "test", Injector: inj, Logf: t.Logf, Clipboard: far, Version: version, Updated: stop,
+			Update: func(_ context.Context, _ io.Reader, say func(done, total int64)) (string, error) {
+				say(30<<20, 100<<20)
+				time.Sleep(3 * time.Second)
+				return "0.9.0", nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		served = make(chan struct{})
+		go func(done chan struct{}) { h.Serve(hctx); close(done) }(served)
+		return h
 	}
-	go h.Serve(ctx)
+	h := serve("0.8.0")
 
 	c := &testComputer{t: t, dir: t.TempDir()}
 	d := &driver{t: t, frame: make(chan struct{})}
@@ -348,12 +370,12 @@ func TestWindow(t *testing.T) {
 	c.mu.Lock()
 	c.host = h
 	c.mu.Unlock()
-	far := func(name, os string, online bool) peer {
+	other := func(name, os string, online bool) peer {
 		return peer{Node: coord.Node{Name: name, OS: os, IP: "100.64.0.9", Online: online, Host: true, Wake: []wol.Addr{{}}}}
 	}
 	d.sync(func() {
 		p := append([]peer{}, d.a.peers...)
-		d.a.peers = append(p, far("客厅的 MacBook Pro", "darwin", false), far("workstation-with-a-very-long-name", "windows", false), far("nas", "linux", true))
+		d.a.peers = append(p, other("客厅的 MacBook Pro", "darwin", false), other("workstation-with-a-very-long-name", "windows", false), other("nas", "linux", true))
 		d.a.waking["workstation-with-a-very-long-name"] = time.Now()
 		d.a.say("已从 本机 发出唤醒信号，正在等它上线。", false)
 	})
@@ -407,7 +429,24 @@ func TestWindow(t *testing.T) {
 		return inj.has(func(e stream.InputEvent) bool { return e.Type == stream.InputKey && e.Code == kTab && e.Down })
 	})
 	if os.Getenv("REMOTE_DESKTOP_TEST") != "" {
-		realInput(t, d, inj, clip)
+		realInput(t, d, inj, far)
+	} else {
+		if here := host.Rich(d.a.clip); here != nil {
+			carryClipboards(t, d, here, far)
+		}
+		if tool, err := exec.LookPath("xdotool"); err == nil {
+			d.real()
+			names := map[uint16]string{kCtrl: "Control_L", kAlt: "Alt_L", kShift: "Shift_L", kS: "s", 30: "a"}
+			keysAtOnce(t, d, inj, func(e *stream.InputEvent) {
+				do := "keyup"
+				if e.Down {
+					do = "keydown"
+				}
+				if out, err := exec.Command(tool, do, names[e.Code]).CombinedOutput(); err != nil {
+					t.Errorf("xdotool: %v %s", err, out)
+				}
+			})
+		}
 	}
 	d.feed(input{x: 500, y: 20})
 	d.click("画质")
@@ -415,6 +454,20 @@ func TestWindow(t *testing.T) {
 	d.picture("stream-quality")
 	d.click("流畅")
 	d.until("less bits", func() bool { return d.a.cur.used.BitrateKbps == 5000 })
+	// Another codec, and back.
+	if out, _ := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output(); strings.Contains(string(out), " libx265 ") {
+		uses := func(name string) {
+			d.until(name, func() bool { return strings.HasPrefix(d.a.cur.pic.decoder(), name) && d.a.cur.shown > 5 })
+			d.sync(func() { t.Logf("decoder %s, %.1f ms", d.a.cur.pic.decoder(), d.a.cur.pic.took()) })
+		}
+		choose := func(codec string) { d.sync(func() { d.a.set.Codec = codec; d.a.settingsChanged() }) }
+		choose("hevc")
+		uses("HEVC")
+		d.picture("hevc")
+		choose("h264")
+		uses("H.264")
+		choose("auto")
+	}
 	d.feed(input{x: 500, y: 20})
 	d.click("文件")
 	d.see("项。点文件下载")
@@ -449,27 +502,149 @@ func TestWindow(t *testing.T) {
 	d.click("取消配对")
 	d.see("正在进行的连接会断开")
 	d.picture("ask")
+	d.key(ebiten.KeyEscape)
+
+	// Newer versions, here and there.
+	d.sync(func() {
+		newestVersion = func(context.Context) (string, error) { return "0.9.0", nil }
+		d.a.u.theme = lightTheme
+	})
+	d.click("设置")
+	d.see("画面和声音")
+	d.feed(input{x: 560, y: 400, wheel: -50}, input{x: 560, y: 400})
+	d.click("检查更新")
+	d.see("版本 0.8.0")
+	d.picture("updates")
+	d.click("全部更新")
+	d.see("30%")
+	d.picture("updating")
+	d.see("正在重新启动")
+	<-served
+	serve("0.9.0")
+	d.see("版本 0.9.0，已是最新")
+	d.see("没有更新") // what this computer says
+	d.picture("updated")
+	d.key(ebiten.KeyEscape)
 }
 
 type testClipboard struct {
 	mu   sync.Mutex
 	seq  uint64
 	text string
+	more clip.Content
 }
 
 func (c *testClipboard) Seq() uint64           { c.mu.Lock(); defer c.mu.Unlock(); return c.seq }
 func (c *testClipboard) Read() (string, error) { c.mu.Lock(); defer c.mu.Unlock(); return c.text, nil }
-func (c *testClipboard) Write(s string) error {
+func (c *testClipboard) Write(s string) error  { return c.WriteContent(clip.Content{Text: s}) }
+func (c *testClipboard) ReadContent() (clip.Content, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.seq, c.text = c.seq+1, s
+	return clip.Content{Text: c.text, Image: c.more.Image, Files: c.more.Files}, nil
+}
+func (c *testClipboard) WriteContent(v clip.Content) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.seq, c.text, c.more = c.seq+1, v.Text, v
 	return nil
+}
+
+// carryClipboards copies a picture and files on either side and looks for
+// them on the other.
+func carryClipboards(t *testing.T, d *driver, here, far host.RichClipboard) {
+	arrives := func(what string, on host.RichClipboard, ok func(clip.Content) bool) {
+		t.Helper()
+		var c clip.Content
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+			if c, _ = on.ReadContent(); ok(c) {
+				return
+			}
+		}
+		t.Errorf("%s did not arrive; there is %q %q and a picture of %d bytes", what, c.Text, c.Files, len(c.Image))
+		d.picture("clipboard-failed")
+	}
+	pic := func(w int) []byte {
+		var b bytes.Buffer
+		png.Encode(&b, image.NewGray(image.Rect(0, 0, w, 40)))
+		return b.Bytes()
+	}
+	wide := func(w int) func(clip.Content) bool {
+		return func(c clip.Content) bool {
+			p, err := png.DecodeConfig(bytes.NewReader(c.Image))
+			return err == nil && p.Width == w
+		}
+	}
+	dir := t.TempDir()
+	file := func(name string) string {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, []byte(name), 0o644)
+		return p
+	}
+	holds := func(name string) func(clip.Content) bool {
+		return func(c clip.Content) bool {
+			if len(c.Files) != 1 || strings.HasPrefix(c.Files[0], dir) {
+				return false
+			}
+			b, _ := os.ReadFile(c.Files[0])
+			return string(b) == name && filepath.Base(c.Files[0]) == name
+		}
+	}
+	far.WriteContent(clip.Content{Image: pic(70)})
+	arrives("the host's picture", here, wide(70))
+	here.WriteContent(clip.Content{Image: pic(80)})
+	arrives("this computer's picture", far, wide(80))
+	far.WriteContent(clip.Content{Files: []string{file("主机的 文件.txt")}})
+	arrives("the host's file", here, holds("主机的 文件.txt"))
+	d.see("可以粘贴了")
+	d.picture("clipboard")
+	here.WriteContent(clip.Content{Files: []string{file("本机的 文件.txt")}})
+	arrives("this computer's file", far, holds("本机的 文件.txt"))
+	here.Write("")
+}
+
+// keysAtOnce presses keys together while the window is busy, so that it learns
+// of all of them in the same frame. A slow computer does that by itself.
+func keysAtOnce(t *testing.T, d *driver, rec *recorder, inject func(*stream.InputEvent)) {
+	press := func(codes ...uint16) {
+		for _, down := range []bool{true, false} {
+			d.sync(func() { // the window waits for this
+				for _, c := range codes {
+					inject(&stream.InputEvent{Type: stream.InputKey, Code: c, Down: down})
+				}
+				time.Sleep(100 * time.Millisecond)
+			})
+			time.Sleep(200 * time.Millisecond)
+			slices.Reverse(codes)
+		}
+	}
+	shown := func() (on bool) { d.sync(func() { on = d.a.cur.show }); return on }
+	was := shown()
+	press(kCtrl, kAlt, kShift, kS)
+	if shown() == was {
+		t.Error("a shortcut in one go did nothing")
+	}
+	if press(kCtrl, kAlt, kShift, kS); shown() != was {
+		t.Error("a shortcut in one go did nothing the second time")
+	}
+	rec.clear()
+	press(kShift, 30)
+	var got []string
+	rec.mu.Lock()
+	for _, e := range rec.events {
+		if e.Type == stream.InputKey {
+			got = append(got, fmt.Sprint(e.Code, e.Down))
+		}
+	}
+	rec.mu.Unlock()
+	if want := []string{"42 true", "30 true", "30 false", "42 false"}; !slices.Equal(got, want) {
+		t.Errorf("Shift+A in one go: %q", got)
+	}
 }
 
 // realInput moves the real mouse and types on the real keyboard of this
 // computer, and looks at what arrives at the host. While it is there, the
 // clipboards and how fast pictures come out are checked too.
-func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
+func realInput(t *testing.T, d *driver, rec *recorder, far *testClipboard) {
 	in := host.SystemInjector(host.InjectorOptions{Logf: t.Logf})
 	defer in.Close()
 	defer in.ReleaseAll()
@@ -573,7 +748,7 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 	key("F5", 63, 63)
 
 	if d.a.clip != nil {
-		clip.Write("来自主机 ✓")
+		far.Write("来自主机 ✓")
 		for end := time.Now().Add(8 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 			if s, _ := d.a.clip.Read(); s == "来自主机 ✓" {
 				break
@@ -585,7 +760,7 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 		}
 		d.a.clip.Write("来自本机 ✓")
 		for end := time.Now().Add(8 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-			if s, _ := clip.Read(); s == "来自本机 ✓" {
+			if s, _ := far.Read(); s == "来自本机 ✓" {
 				break
 			}
 			if time.Now().After(end) {
@@ -593,7 +768,12 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 				break
 			}
 		}
+		if here := host.Rich(d.a.clip); here != nil {
+			carryClipboards(t, d, here, far)
+		}
 	}
+
+	keysAtOnce(t, d, rec, in.Inject)
 
 	// Full screen: also the keys that the system keeps for itself.
 	keys(kCtrl, kAlt, kShift, kX)
@@ -618,7 +798,14 @@ func realInput(t *testing.T, d *driver, rec *recorder, clip *testClipboard) {
 
 	// Game mouse.
 	keys(kCtrl, kAlt, kShift, kM)
+	d.until("the game mouse", func() bool { return d.a.cur.input.rel })
 	click(px, py)
+	d.sync(func() {
+		x, y := ebiten.WindowPosition()
+		cx, cy := ebiten.CursorPosition()
+		t.Logf("game mouse: window at %d,%d, pointer in it at %d,%d, focused %v, dialog %v, streamed %v, locked %v",
+			x, y, cx, cy, ebiten.IsFocused(), d.a.dialog != nil, d.a.cur.streamed, d.a.cur.input.captured)
+	})
 	d.until("the locked pointer", func() bool { return d.a.cur.input.captured })
 	time.Sleep(300 * time.Millisecond)
 	in.Inject(&stream.InputEvent{Type: stream.InputMouseRel, X: 20, Y: 5})
@@ -684,17 +871,6 @@ func TestAdapter(t *testing.T) {
 	}
 	if run(3000, 0); a.kbps != 0 {
 		t.Errorf("all is well again: %+v", a)
-	}
-}
-
-func TestNewer(t *testing.T) {
-	for _, c := range []struct {
-		theirs, ours string
-		want         bool
-	}{{"v0.10.0", "0.9.9", true}, {"v0.2.0", "0.2.0", false}, {"v0.2.0", "v0.2.0-5-gabc", false}, {"v1.0.0", "dev", true}, {"v0.2.0", "0.3.0", false}} {
-		if newer(c.theirs, c.ours) != c.want {
-			t.Errorf("%+v", c)
-		}
 	}
 }
 

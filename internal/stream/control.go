@@ -42,6 +42,10 @@ type Msg struct {
 	Displays []Display `json:"displays,omitempty"`
 	Features []string  `json:"features,omitempty"` // FeatureClipboard, ...
 
+	// update_status; hello: the program's version, e.g. 0.3.0
+	Build string `json:"build,omitempty"`
+	Done  int64  `json:"done,omitempty"` // bytes, of Size
+
 	// pair_pin / pair_result
 	Proof    string `json:"proof,omitempty"`
 	Password bool   `json:"password,omitempty"` // the proof is of the host's password, not of a PIN
@@ -56,6 +60,11 @@ type Msg struct {
 
 	// clipboard; notice: details
 	Text string `json:"text,omitempty"`
+
+	// clipboard with a picture or files, clip_get, clip_put: ClipImage or
+	// ClipFiles. T names the content, Size and Count say how much it is.
+	Kind  string `json:"kind,omitempty"`
+	Count int    `json:"count,omitempty"`
 
 	// action / notice
 	Action string `json:"action,omitempty"`
@@ -106,11 +115,12 @@ const (
 	FeaturePower     = "power"    // ActionSleep, ActionRestart and ActionShutdown work
 	FeaturePrivacy   = "privacy"  // ActionPrivacyOn and ActionPrivacyOff work
 	FeaturePassword  = "password" // pairs with a password, too
+	FeatureClipData  = "clipdata" // clip_get and clip_put; also announced by clients
 )
 
 // VideoParams are the stream settings the client asks for.
 type VideoParams struct {
-	Codec       string `json:"codec"` // "h264" or "jpeg"
+	Codec       string `json:"codec"` // "h264", "hevc", "av1" or "jpeg"
 	Width       int    `json:"width,omitempty"`
 	Height      int    `json:"height,omitempty"`
 	FPS         int    `json:"fps"`
@@ -145,6 +155,31 @@ const (
 	MsgFileGet    = "file_get"
 	MsgFilePut    = "file_put"
 	MsgFileResult = "file_result"
+
+	// Pictures and files of the clipboard, on their own streams as well. The
+	// host tells of them with a clipboard message, and the client asks for the
+	// content (T) with clip_get; the answer is a file_result with Kind and
+	// Entries and then the data of all entries. clip_put has Kind and Entries
+	// itself, followed by the data; the host puts it on its clipboard and
+	// answers with file_result.
+	MsgClipGet = "clip_get"
+	MsgClipPut = "clip_put"
+
+	// The first message of a connection, too: asks for the host's version
+	// (Action "") or that it replaces itself by the newest release
+	// (ActionUpdate). The host answers with update_status: Done and Size while
+	// it works, at last OK and Build or Error.
+	MsgUpdate       = "update"
+	MsgUpdateStatus = "update_status"
+)
+
+// ActionUpdate is for MsgUpdate.
+const ActionUpdate = "install"
+
+// What else than text a clipboard can hold.
+const (
+	ClipImage = "image"
+	ClipFiles = "files"
 )
 
 // MaxClipboard is the largest clipboard text synced, in bytes.

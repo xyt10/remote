@@ -4,6 +4,7 @@ package host
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"unsafe"
 
@@ -182,6 +183,8 @@ func postMediaKey(keyType int64, down bool) error {
 	if down {
 		state = 0xa
 	}
+	runtime.LockOSThread() // a pool belongs to its thread
+	defer runtime.UnlockOSThread()
 	pool := autoreleasePush()
 	defer autoreleasePop(pool)
 	ev := msgSendOtherEvent(nsEventClass, selOtherEvent, nsSystemDefined, cgPoint{}, uint64(state<<8), 0, 0, 0,

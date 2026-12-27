@@ -443,25 +443,28 @@ func runAutostart(ctx context.Context, args []string) error {
 	}
 	logTo(filepath.Join(defaultStateDir(role), "remote.log"))
 	hideConsole()
-	keepRunning(ctx, role, func() error {
+	return keepRunning(ctx, role, func() error {
 		if role == "host" {
 			return runHost(ctx, saved)
 		}
 		return runClient(ctx, saved)
 	})
-	return nil
 }
 
 // keepRunning keeps going like a service: at startup the network is often
 // not up yet, and neither Task Scheduler nor our own service should have to
-// start a new process for that.
-func keepRunning(ctx context.Context, role string, f func() error) {
+// start a new process for that. It returns when ctx is done, or with
+// errUpdated.
+func keepRunning(ctx context.Context, role string, f func() error) error {
 	backoff := 5 * time.Second
 	for {
 		start := time.Now()
 		err := f()
 		if ctx.Err() != nil {
-			return
+			return nil
+		}
+		if errors.Is(err, errUpdated) {
+			return err
 		}
 		if time.Since(start) > 5*time.Minute {
 			backoff = 5 * time.Second
@@ -469,7 +472,7 @@ func keepRunning(ctx context.Context, role string, f func() error) {
 		log.Printf("autostart: %s stopped (%v), restarting in %v", role, err, backoff)
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-time.After(backoff):
 		}
 		backoff = min(backoff*2, time.Minute)
